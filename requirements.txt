@@ -1,0 +1,8 @@
+fastapi>=0.110
+uvicorn[standard]>=0.27
+asyncpg>=0.29
+httpx>=0.26
+python-dotenv>=1.0
+pydantic-settings>=2.2
+email-validator>=2.1
+beautifulsoup4>=4.12

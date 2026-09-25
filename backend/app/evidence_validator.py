@@ -1,0 +1,165 @@
+"""
+Abacus Digital Chatbot - Evidence Validator
+Phase 6: validate generated RAG answers against retrieved evidence.
+
+The validator is deliberately downstream of retrieval and generation. It does not
+retrieve documents, choose services, or route the conversation. It only answers:
+"Does this draft stay within the evidence we supplied?"
+"""
+
+import logging
+from typing import Any, Dict, List, Literal, Optional
+
+from .llm_router import llm_router
+
+logger = logging.getLogger(__name__)
+
+ValidationStatus = Literal["supported", "partial", "unsupported"]
+
+VALIDATION_SYSTEM_PROMPT = """You are an evidence validator for a production RAG system.
+
+Your job is NOT to answer the user's question and NOT to add outside knowledge.
+Compare the DRAFT ANSWER against the RETRIEVED EVIDENCE only.
+
+Rules:
+1. A claim is supported only when the retrieved evidence directly supports it or
+   supports a faithful, conservative paraphrase.
+2. Do not use general world knowledge to fill gaps.
+3. If the draft contains a material claim not supported by the evidence, mark it
+   partial or unsupported.
+4. If the evidence does not answer the question, mark unsupported.
+5. Do not treat high similarity scores as proof of support.
+6. The safe_answer must contain only claims supported by the evidence. For a partial
+   answer, it may state what is supported and explicitly say what is not covered.
+7. For unsupported answers, safe_answer should be empty.
+8. Return JSON only.
+
+Status meanings:
+- supported: the material claims in the draft are supported by the evidence.
+- partial: some useful claims are supported, but at least one material part is not.
+- unsupported: the evidence does not support the draft's material answer.
+
+JSON schema:
+{
+  "status": "supported|partial|unsupported",
+  "confidence": 0.0,
+  "supported_claims": ["..."],
+  "unsupported_claims": ["..."],
+  "safe_answer": "..."
+}
+"""
+
+
+class EvidenceValidator:
+    """Bounded answer-level evidence validation for public RAG responses."""
+
+    def __init__(self, router=None):
+        self.router = router or llm_router
+
+    async def validate(
+        self,
+        query: str,
+        draft_answer: str,
+        evidence: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Validate a generated answer against exactly the supplied evidence."""
+        if not draft_answer.strip() or not evidence:
+            return self._unsupported("No answer or evidence was available.")
+
+        context_parts = []
+        for index, item in enumerate(evidence, start=1):
+            text = (item.get("text") or "").strip()
+            if not text:
+                continue
+            score = item.get("score")
+            context_parts.append(
+                f"[EVIDENCE {index} | similarity={score!s}]\n{text}"
+            )
+
+        if not context_parts:
+            return self._unsupported("Retrieved evidence contained no usable text.")
+
+        evidence_text = "\n\n---\n\n".join(context_parts)
+        prompt = (
+            f"{VALIDATION_SYSTEM_PROMPT}\n\n"
+            f"USER QUESTION:\n{query}\n\n"
+            f"DRAFT ANSWER:\n{draft_answer}\n\n"
+            f"RETRIEVED EVIDENCE:\n{evidence_text}"
+        )
+
+        try:
+            result = await self.router.generate_json(
+                messages=[{"role": "system", "content": prompt}],
+                task_type="rag_validation",
+                temperature=0.0,
+                max_tokens=600,
+            )
+        except Exception:
+            logger.exception("RAG evidence validation failed")
+            return self._unsupported("Evidence validator failed.")
+
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return self._unsupported("Evidence validator returned no structured result.")
+
+        status = str(data.get("status", "")).strip().lower()
+        if status not in {"supported", "partial", "unsupported"}:
+            return self._unsupported("Evidence validator returned an invalid status.")
+
+        try:
+            confidence = float(data.get("confidence", 0.0))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        confidence = max(0.0, min(1.0, confidence))
+
+        supported_claims = self._string_list(data.get("supported_claims"))
+        unsupported_claims = self._string_list(data.get("unsupported_claims"))
+        safe_answer = str(data.get("safe_answer") or "").strip()
+
+        if status == "unsupported":
+            safe_answer = ""
+        elif status == "partial" and not safe_answer:
+            # Never pass the unvalidated draft through when the validator says it
+            # contains unsupported material.
+            return self._unsupported(
+                "Validator marked the draft partial but supplied no safe answer.",
+                confidence=confidence,
+                supported_claims=supported_claims,
+                unsupported_claims=unsupported_claims,
+            )
+
+        return {
+            "status": status,
+            "confidence": confidence,
+            "supported_claims": supported_claims,
+            "unsupported_claims": unsupported_claims,
+            "safe_answer": safe_answer,
+            "model_used": result.get("model_used", "unknown"),
+            "cost": float(result.get("cost", 0.0) or 0.0),
+        }
+
+    @staticmethod
+    def _string_list(value: Any) -> List[str]:
+        if not isinstance(value, list):
+            return []
+        return [str(item).strip() for item in value if str(item).strip()]
+
+    @staticmethod
+    def _unsupported(
+        reason: str,
+        confidence: float = 0.0,
+        supported_claims: Optional[List[str]] = None,
+        unsupported_claims: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        return {
+            "status": "unsupported",
+            "confidence": confidence,
+            "supported_claims": supported_claims or [],
+            "unsupported_claims": unsupported_claims or [reason],
+            "safe_answer": "",
+            "model_used": "none",
+            "cost": 0.0,
+        }
+
+
+evidence_validator = EvidenceValidator()
