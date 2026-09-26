@@ -28,15 +28,54 @@ from .embeddings import embedding_client
 logger = logging.getLogger(__name__)
 
 PUBLIC_NAMESPACE = "public"
+PUBLIC_LEGACY_NAMESPACE = "public_legacy"
+PUBLIC_OPENROUTER_NAMESPACE = "public_openrouter"
 CLIENT_NAMESPACE = "client"
 
-# Small enough that a rate-limit failure partway through a large re-index only costs
-# this many chunks of progress, not the whole job.
+# The active public index is OpenRouter-backed. The legacy public table is retained
+# unchanged for rollback/comparison. Client retrieval remains on the legacy Google
+# embedding space until a separate, deliberate client migration.
 INDEX_SUB_BATCH_SIZE = 25
 
+def _active_public_table() -> str:
+    if settings.public_rag_index == "legacy":
+        return "public_documents"
+    if settings.public_rag_index == "openrouter":
+        return "public_documents_openrouter"
+    raise ValueError("PUBLIC_RAG_INDEX must be 'openrouter' or 'legacy'")
+
+
+def _active_public_provider() -> str:
+    if settings.public_rag_index == "legacy":
+        return "google"
+    if settings.public_rag_index == "openrouter":
+        return settings.public_embedding_provider
+    raise ValueError("PUBLIC_RAG_INDEX must be 'openrouter' or 'legacy'")
+
+
 _TABLE_NAMES = {
-    PUBLIC_NAMESPACE: "public_documents",
+    PUBLIC_NAMESPACE: _active_public_table(),
+    PUBLIC_LEGACY_NAMESPACE: "public_documents",
+    PUBLIC_OPENROUTER_NAMESPACE: "public_documents_openrouter",
     CLIENT_NAMESPACE: "client_documents",
+}
+
+_NAMESPACE_PROVIDER = {
+    PUBLIC_NAMESPACE: _active_public_provider(),
+    PUBLIC_LEGACY_NAMESPACE: "google",
+    PUBLIC_OPENROUTER_NAMESPACE: "openrouter",
+    CLIENT_NAMESPACE: settings.client_embedding_provider,
+}
+
+_NAMESPACE_DIMENSIONS = {
+    PUBLIC_NAMESPACE: (
+        lambda: settings.legacy_embedding_dimensions
+        if settings.public_rag_index == "legacy"
+        else settings.public_embedding_dimensions
+    ),
+    PUBLIC_LEGACY_NAMESPACE: lambda: settings.legacy_embedding_dimensions,
+    PUBLIC_OPENROUTER_NAMESPACE: lambda: settings.public_embedding_dimensions,
+    CLIENT_NAMESPACE: lambda: settings.legacy_embedding_dimensions,
 }
 
 
@@ -69,26 +108,29 @@ class VectorStore:
         if self._ready:
             return
         pool = db._pool
-        dims = settings.embedding_dimensions
 
         await pool.execute("CREATE EXTENSION IF NOT EXISTS vector")
-        await pool.execute(f"""
-            CREATE TABLE IF NOT EXISTS public_documents (
-                id TEXT PRIMARY KEY,
-                text TEXT NOT NULL,
-                metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
-                embedding vector({dims})
-            )
-        """)
-        await pool.execute(f"""
-            CREATE TABLE IF NOT EXISTS client_documents (
-                id TEXT PRIMARY KEY,
-                text TEXT NOT NULL,
-                metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
-                embedding vector({dims}),
-                client_id TEXT NOT NULL
-            )
-        """)
+        for namespace, table in _TABLE_NAMES.items():
+            dims = _NAMESPACE_DIMENSIONS[namespace]()
+            if namespace == CLIENT_NAMESPACE:
+                await pool.execute(f"""
+                    CREATE TABLE IF NOT EXISTS {table} (
+                        id TEXT PRIMARY KEY,
+                        text TEXT NOT NULL,
+                        metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                        embedding vector({dims}),
+                        client_id TEXT NOT NULL
+                    )
+                """)
+            else:
+                await pool.execute(f"""
+                    CREATE TABLE IF NOT EXISTS {table} (
+                        id TEXT PRIMARY KEY,
+                        text TEXT NOT NULL,
+                        metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+                        embedding vector({dims})
+                    )
+                """)
         await pool.execute(
             "CREATE INDEX IF NOT EXISTS idx_client_documents_client_id ON client_documents(client_id)"
         )
@@ -138,7 +180,11 @@ class VectorStore:
         for i in range(0, len(to_index), INDEX_SUB_BATCH_SIZE):
             sub = to_index[i:i + INDEX_SUB_BATCH_SIZE]
             texts = [c["text"] for c in sub]
-            embeddings = await embedding_client.embed(texts, task_type="document")
+            embeddings = await embedding_client.embed(
+                texts,
+                task_type="document",
+                provider=_NAMESPACE_PROVIDER[namespace],
+            )
             await self._write_documents(table, namespace, sub, embeddings, pool)
             total_indexed += len(sub)
 
@@ -202,7 +248,13 @@ class VectorStore:
             logger.warning(f"[{namespace}] Vector store is empty, no documents to search")
             return []
 
-        query_vec = _to_vector_literal((await embedding_client.embed([query], task_type="query"))[0])
+        query_vec = _to_vector_literal(
+            (await embedding_client.embed(
+                [query],
+                task_type="query",
+                provider=_NAMESPACE_PROVIDER[namespace],
+            ))[0]
+        )
 
         if filter_metadata:
             rows = await pool.fetch(
@@ -256,7 +308,13 @@ class VectorStore:
         if not count:
             return []
 
-        query_vec = _to_vector_literal((await embedding_client.embed([query], task_type="query"))[0])
+        query_vec = _to_vector_literal(
+            (await embedding_client.embed(
+                [query],
+                task_type="query",
+                provider=_NAMESPACE_PROVIDER[CLIENT_NAMESPACE],
+            ))[0]
+        )
         rows = await pool.fetch(
             """SELECT id, text, metadata, 1 - (embedding <=> $1::vector) AS score
                FROM client_documents
@@ -298,6 +356,68 @@ class VectorStore:
         logger.info(f"[{namespace}] Reindexed ({count} embedded, stale entries pruned)")
         return count
 
+    async def migrate_public_legacy_to_openrouter(self, batch_size: int = 25) -> Dict[str, Any]:
+        """
+        Copy the existing legacy public corpus into the OpenRouter 3072D index.
+
+        Only text and metadata are copied. Legacy embeddings are never reused.
+        The method is resumable: unchanged IDs/texts already present in the new
+        table are skipped by index_documents().
+        """
+        if not embedding_client.configured_for("openrouter"):
+            raise RuntimeError("OPENROUTER_API_KEY is not configured")
+
+        await self.ensure_schema()
+        pool = db._pool
+
+        rows = await pool.fetch(
+            f"SELECT id, text, metadata FROM {_TABLE_NAMES[PUBLIC_LEGACY_NAMESPACE]} "
+            "ORDER BY id"
+        )
+        chunks = [
+            {
+                "id": row["id"],
+                "text": row["text"],
+                "metadata": (
+                    json.loads(row["metadata"])
+                    if isinstance(row["metadata"], str)
+                    else (row["metadata"] or {})
+                ),
+            }
+            for row in rows
+        ]
+
+        if not chunks:
+            return {
+                "source_table": _TABLE_NAMES[PUBLIC_LEGACY_NAMESPACE],
+                "target_table": _TABLE_NAMES[PUBLIC_OPENROUTER_NAMESPACE],
+                "source_documents": 0,
+                "documents_embedded": 0,
+                "status": "empty_source",
+            }
+
+        # Use the same incremental writer as normal indexing, but with the
+        # migrated corpus and no website crawl involved.
+        total = 0
+        for i in range(0, len(chunks), max(1, batch_size)):
+            total += await self.index_documents(
+                chunks[i:i + batch_size],
+                namespace=PUBLIC_OPENROUTER_NAMESPACE,
+                force=False,
+            )
+
+        target_count = await pool.fetchval(
+            f"SELECT COUNT(*) FROM {_TABLE_NAMES[PUBLIC_OPENROUTER_NAMESPACE]}"
+        )
+        return {
+            "source_table": _TABLE_NAMES[PUBLIC_LEGACY_NAMESPACE],
+            "target_table": _TABLE_NAMES[PUBLIC_OPENROUTER_NAMESPACE],
+            "source_documents": len(chunks),
+            "documents_embedded": total,
+            "target_documents": target_count,
+            "status": "complete",
+        }
+
     async def delete_client_documents(self, client_id: str) -> int:
         """Remove every client-index document belonging to one client."""
         await self.ensure_schema()
@@ -318,11 +438,21 @@ class VectorStore:
         for namespace, table in _TABLE_NAMES.items():
             try:
                 count = await pool.fetchval(f"SELECT COUNT(*) FROM {table}")
-                stats[namespace] = {"table_name": table, "documents": count}
+                stats[namespace] = {
+                    "table_name": table,
+                    "documents": count,
+                    "provider": _NAMESPACE_PROVIDER[namespace],
+                    "dimensions": _NAMESPACE_DIMENSIONS[namespace](),
+                    "active": namespace == PUBLIC_NAMESPACE,
+                }
             except Exception as e:  # pragma: no cover - only on a broken schema
                 stats[namespace] = {"table_name": table, "error": str(e)}
-        stats["total_documents"] = sum(
-            v.get("documents", 0) for v in stats.values() if isinstance(v, dict)
+        # Logical document count: count the active public corpus and the client corpus.
+        # The legacy public index is retained for rollback/comparison, so it must not
+        # be added to the active public count as a second copy of the same corpus.
+        stats["total_documents"] = (
+            stats.get(PUBLIC_NAMESPACE, {}).get("documents", 0)
+            + stats.get(CLIENT_NAMESPACE, {}).get("documents", 0)
         )
         return stats
 

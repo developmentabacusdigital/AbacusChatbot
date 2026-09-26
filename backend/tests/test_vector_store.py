@@ -8,7 +8,7 @@ without a live Google API key.
 
 import pytest
 
-from app.vector_store import vector_store, PUBLIC_NAMESPACE, CLIENT_NAMESPACE
+from app.vector_store import vector_store, PUBLIC_NAMESPACE, PUBLIC_LEGACY_NAMESPACE, CLIENT_NAMESPACE
 
 
 @pytest.mark.asyncio
@@ -82,6 +82,33 @@ async def test_reindex_replaces_all_documents(database):
 
     results = await vector_store.search("doc", top_k=10)
     assert {r["id"] for r in results} == {"new"}
+
+
+
+@pytest.mark.asyncio
+async def test_public_migration_reembeds_legacy_corpus(database):
+    await vector_store.index_documents(
+        [
+            {"id": "legacy-1", "text": "Legacy public document",
+             "metadata": {"section": "service_overview"}},
+            {"id": "legacy-2", "text": "Another public document",
+             "metadata": {"section": "blog"}},
+        ],
+        namespace=PUBLIC_LEGACY_NAMESPACE,
+    )
+
+    result = await vector_store.migrate_public_legacy_to_openrouter()
+    assert result["source_documents"] == 2
+    assert result["documents_embedded"] == 2
+    assert result["target_documents"] == 2
+
+    rows = await database._pool.fetch(
+        "SELECT id, text, metadata FROM public_documents_openrouter ORDER BY id"
+    )
+    assert [r["id"] for r in rows] == ["legacy-1", "legacy-2"]
+    assert await vector_store.search("Legacy public document", top_k=1)
+    # Legacy remains intact for rollback.
+    assert await database._pool.fetchval("SELECT COUNT(*) FROM public_documents") == 2
 
 
 # --- Client isolation (PRD 9.5) ---

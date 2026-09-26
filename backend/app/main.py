@@ -429,6 +429,15 @@ async def list_escalations(resolved: bool = False):
     return {"escalations": await db.get_escalations(resolved=resolved)}
 
 
+@app.post("/api/admin/migrate-public-embeddings", dependencies=[Depends(require_admin)])
+async def migrate_public_embeddings():
+    """
+    One-time, resumable migration of the existing public 768D corpus into the
+    OpenRouter-backed 3072D public index. The legacy table is never modified.
+    """
+    return await vector_store.migrate_public_legacy_to_openrouter()
+
+
 @app.post("/api/admin/reindex", dependencies=[Depends(require_admin)])
 async def reindex(request: ReindexRequest):
     """

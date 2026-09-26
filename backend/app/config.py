@@ -28,15 +28,22 @@ class Settings(BaseSettings):
     database_pool_min_size: int = 1
     database_pool_max_size: int = 5
 
-    # --- Vector search (pgvector, same Postgres database as above) ---
-    embedding_dimensions: int = 768
-
-    # --- Embeddings provider ---
-    # Local sentence-transformers doesn't fit Vercel's serverless function size/cold
-    # start budget, so embeddings go through an API instead. Default is Gemini's
-    # free-tier embedding endpoint; swap providers by editing app/embeddings.py.
+    # --- Vector search / embeddings ---
+    # Legacy Google public index is 768D and remains available for rollback.
+    legacy_embedding_dimensions: int = 768
+    legacy_embedding_model: str = "gemini-embedding-001"
     google_api_key: str = ""
-    embedding_model: str = "gemini-embedding-001"
+
+    # Active public RAG index. The OpenRouter migration uses a separate table
+    # because vectors from different spaces cannot be compared directly.
+    public_rag_index: str = "legacy"
+    public_embedding_provider: str = "openrouter"
+    public_embedding_model: str = "google/gemini-embedding-001"
+    public_embedding_dimensions: int = 3072
+
+    # Legacy authenticated-client index remains on the original Google 768D space
+    # until it is deliberately migrated.
+    client_embedding_provider: str = "google"
 
     # --- Scheduled jobs (Vercel Cron hits these instead of an in-process loop) ---
     # Vercel sends "Authorization: Bearer <CRON_SECRET>" automatically on cron-

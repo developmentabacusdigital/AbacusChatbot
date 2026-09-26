@@ -13,7 +13,7 @@ from typing import Dict, Any, Optional
 from .config import settings
 from .knowledge_base import get_knowledge_chunks, build_client_chunks, save_knowledge_base
 from .site_crawler import site_crawler
-from .vector_store import vector_store, PUBLIC_NAMESPACE, CLIENT_NAMESPACE
+from .vector_store import vector_store, PUBLIC_NAMESPACE, CLIENT_NAMESPACE, _NAMESPACE_PROVIDER
 from .database import db
 from .embeddings import embedding_client, EmbeddingError
 
@@ -48,7 +48,7 @@ class Indexer:
 
             chunks = static_chunks + site_chunks
 
-            if not embedding_client.configured:
+            if not embedding_client.configured_for(_NAMESPACE_PROVIDER[PUBLIC_NAMESPACE]):
                 logger.warning(
                     "GOOGLE_API_KEY is not set — skipping embedding. RAG answers won't "
                     "be grounded until it's configured."
@@ -59,7 +59,7 @@ class Indexer:
                     "total_chunks": len(chunks),
                     "documents_embedded": 0,
                     "full_reindex": full,
-                    "error": "embedding_provider_not_configured",
+                    "error": f"{_NAMESPACE_PROVIDER[PUBLIC_NAMESPACE]}_embedding_provider_not_configured",
                     "completed_at": datetime.utcnow().isoformat(),
                 }
                 return self.last_result
@@ -103,9 +103,10 @@ class Indexer:
         projects = await db.get_client_projects(client_id)
         chunks = build_client_chunks(client, projects)
 
-        if not embedding_client.configured:
+        if not embedding_client.configured_for(_NAMESPACE_PROVIDER[CLIENT_NAMESPACE]):
             return {"client_id": client_id, "projects": len(projects),
-                    "documents_embedded": 0, "error": "embedding_provider_not_configured"}
+                    "documents_embedded": 0,
+                    "error": f"{_NAMESPACE_PROVIDER[CLIENT_NAMESPACE]}_embedding_provider_not_configured"}
 
         try:
             # Replace this client's documents wholesale so deleted projects disappear
@@ -142,11 +143,11 @@ class Indexer:
         """
         save_knowledge_base()  # best-effort local snapshot; no-ops on a read-only fs
 
-        if not embedding_client.configured:
+        if not embedding_client.configured_for(_NAMESPACE_PROVIDER[PUBLIC_NAMESPACE]):
             logger.warning(
-                "GOOGLE_API_KEY is not set — starting without a knowledge base index. "
-                "Get a free key at https://aistudio.google.com/apikey, then call "
-                "/api/admin/reindex."
+                f"{_NAMESPACE_PROVIDER[PUBLIC_NAMESPACE]} embedding key is not set — "
+                "starting without a public knowledge base index. Configure the provider "
+                "key, then call /api/admin/reindex."
             )
             return
 
