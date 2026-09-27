@@ -143,20 +143,8 @@ async def root():
 
 @app.get("/health")
 async def health():
-    """Detailed health check. The widget uses this to decide whether to degrade."""
-    return {
-        "status": "healthy",
-        "database": "connected" if db._pool else "disconnected",
-        "vector_store": await vector_store.get_stats(),
-        "llm_router": {
-            "configured": llm_router.configured,
-            "calls": llm_router.call_count,
-            "session_cost_usd": round(llm_router.total_cost, 6),
-        },
-        "email": {"provider": settings.email_provider, "configured": email_service.configured},
-        "crm_mirror": {"provider": settings.crm_provider, "enabled": crm_sync.enabled},
-        "last_index": indexer.last_result or None,
-    }
+    """Public liveness check without exposing internal operational telemetry."""
+    return {"status": "healthy"}
 
 
 # ========== Public chat (widget) ==========
