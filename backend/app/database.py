@@ -922,8 +922,11 @@ class Database:
         return total
 
     async def delete_by_visitor(self, visitor_id: str) -> int:
-        """Delete every session (and its data) tied to a browser-scoped visitor_id."""
-        rows = await self._pool.fetch("SELECT id FROM sessions WHERE visitor_id = $1", visitor_id)
+        """Delete every public session tied to a browser-scoped visitor_id."""
+        rows = await self._pool.fetch(
+            "SELECT id FROM sessions WHERE visitor_id = $1 AND surface = 'public'",
+            visitor_id,
+        )
         total = 0
         for row in rows:
             total += await self.delete_by_session(row["id"])

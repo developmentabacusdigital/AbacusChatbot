@@ -201,9 +201,28 @@ async def chat(request: ChatRequest, req: Request):
 
 
 @app.post("/api/sessions/{session_id}/end")
-async def end_session(session_id: str):
+async def end_session(
+    session_id: str,
+    visitor_id: str = Query(...),
+):
     """Widget close / page unload: summarise and close out the session."""
-    result = await chat_orchestrator.finalize_session(session_id, SessionStatus.COMPLETED)
+
+    # A public session may only be finalized by the browser-scoped visitor
+    # that owns the session. Do this check at the API boundary rather than
+    # inside finalize_session(), because internal abandonment sweeps also
+    # call finalize_session() without a visitor.
+    session = await db.get_session_for_visitor(session_id, visitor_id)
+
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found",
+        )
+
+    result = await chat_orchestrator.finalize_session(
+        session_id,
+        SessionStatus.COMPLETED,
+    )
     return result
 
 
@@ -236,20 +255,44 @@ async def get_chat(session_id: str, visitor_id: str = Query(...)):
 
 @app.delete("/api/data", response_model=DataDeletionResponse)
 async def delete_data(request: DataDeletionRequest):
-    """Delete user data (PRD 7.5)."""
-    if not request.email and not request.session_id and not request.visitor_id:
+    """Delete public visitor data after server-side ownership verification."""
+
+    # Anonymous data deletion must be bound to the browser-scoped visitor identity.
+    # Email is not an authentication factor, so email-only deletion is intentionally
+    # rejected until an authenticated ownership flow exists.
+    if not request.visitor_id:
         raise HTTPException(
-            status_code=400, detail="One of email, session_id, or visitor_id is required"
+            status_code=401,
+            detail="visitor_id is required for data deletion",
         )
 
-    total = 0
-    if request.email:
-        total += await db.delete_by_email(request.email)
+    # A session deletion is only allowed when the session belongs to this visitor.
     if request.session_id:
-        total += await db.delete_by_session(request.session_id)
+        session = await db.get_session_for_visitor(
+            request.session_id,
+            request.visitor_id,
+        )
+        if not session:
+            raise HTTPException(status_code=404, detail="Session not found")
+
+        total = await db.delete_by_session(request.session_id)
         chat_orchestrator.cleanup_session(request.session_id)
-    if request.visitor_id:
-        total += await db.delete_by_visitor(request.visitor_id)
+
+        return DataDeletionResponse(
+            success=total > 0,
+            records_deleted=total,
+            message=f"Deleted {total} records." if total else "No matching records found.",
+        )
+
+    # Keep the email field for API compatibility, but do not treat a supplied email
+    # as sufficient authority to delete data.
+    if request.email:
+        raise HTTPException(
+            status_code=403,
+            detail="Email-only data deletion is not permitted",
+        )
+
+    total = await db.delete_by_visitor(request.visitor_id)
 
     return DataDeletionResponse(
         success=total > 0,
