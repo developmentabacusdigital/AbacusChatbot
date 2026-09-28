@@ -9,6 +9,20 @@ Phase 1 enhancement:
 - Uses the deterministic ProblemStateEngine to choose the next discovery target.
 - The LLM still handles conversational phrasing and extraction.
 - Existing RAG, service matching, brief generation, normalization, and fallbacks remain.
+
+VOICE CONTRACT (enforced everywhere in this file):
+- We ARE Abacus Digital. We speak as "we", "us", and "our".
+- We never refer to Abacus Digital in the third person.
+
+LINK CONTRACT:
+- Any URL emitted by this module comes from the LINK map in config.py.
+- Bare URLs are forbidden.
+
+AI-FIRST PRINCIPLE:
+- The deterministic problem model proposes the *next useful question*.
+- The LLM owns the conversation. Its reply stands unless it genuinely missed the
+  target, in which case the deterministic fallback is used. This prevents arbitrary
+  replies on a context change: a good LLM reply on a new topic survives.
 """
 
 import logging
@@ -16,6 +30,7 @@ from typing import Dict, Any, List, Optional
 
 from .config import (
     INTAKE_SYSTEM_PROMPT, BRIEF_GENERATION_PROMPT, SERVICE_MATCHING_PROMPT,
+    LINK, OFFICIAL_SERVICE_LINES,
 )
 from .knowledge_base import (
     get_service_catalog_text, get_bundling_logic_text, get_service_line_names,
@@ -36,7 +51,7 @@ DISCOVERY_FIELDS = {
     "timeline": "When do they need this live?",
     "constraints": "Any technical, organisational, or compliance constraints?",
     "success_criteria": "How will they judge whether it worked?",
-    "email": "Contact email so the team can follow up",
+    "email": "Contact email so our team can follow up",
 }
 
 REQUIRED_FOR_BRIEF = ("goals", "current_state", "budget_band", "timeline")
@@ -46,6 +61,53 @@ INTAKE_TRIGGER_PHRASES = (
     "our website", "my website", "rebuild", "redesign", "automate", "project",
     "quote", "proposal", "scope", "help us", "help me with",
 )
+
+# ---------------------------------------------------------------------------
+# Deterministic target fallbacks — every string is written in our voice.
+#
+# When the deterministic control block names a target, the LLM's response
+# should address it. If it drifts, the corresponding line below is used
+# instead. Every question reads as something a human on our team would say,
+# not a form field.
+# ---------------------------------------------------------------------------
+
+TARGET_QUESTION_FALLBACKS = {
+    "traffic_vs_conversion": (
+        "When you say you're not getting enough customers online, "
+        "is the bigger issue getting enough people to the site, or "
+        "getting the visitors you already have to actually reach out or buy?"
+    ),
+    "conversion_mechanism": (
+        "When someone lands on your site, what usually happens next — "
+        "do they reach out, request a quote, call, or mostly leave?"
+    ),
+    "current_state": (
+        "What do you have in place today, and what's working or not working?"
+    ),
+    "goal": (
+        "What's the main business outcome you're hoping to improve?"
+    ),
+    "priority": (
+        "Of the problems you've mentioned, which one is having the biggest "
+        "impact right now?"
+    ),
+    "ai_audience": (
+        "When you say you want AI, is it mainly for your customers, for your "
+        "internal team, or both?"
+    ),
+    "ai_process": (
+        "What part of that customer or internal process would you want AI "
+        "to handle or improve?"
+    ),
+    "budget_strategy": (
+        "You mentioned budget is a consideration. Should we focus on the "
+        "smallest useful first phase, or are you trying to define the full "
+        "project scope up front?"
+    ),
+    "timeline": (
+        "How quickly do you need the first useful version or result?"
+    ),
+}
 
 
 def looks_like_project_request(message: str) -> bool:
@@ -83,17 +145,44 @@ class IntakeAgent:
         problem_state = self._problem_state(state, user_message)
         return self.problem_state_engine.next_question(problem_state)
 
+    def next_missing_field(self, intake_data: Dict[str, Any]) -> Optional[str]:
+        field_aliases = {
+            "goals": ("goals",),
+            "current_state": ("current_state",),
+            "budget_band": ("budget_band", "budget"),
+            "timeline": ("timeline",),
+        }
+
+        discovery_order = (
+            "goals",
+            "current_state",
+            "budget_band",
+            "timeline",
+        )
+
+        for field in discovery_order:
+            if not any(
+                intake_data.get(alias) not in (None, "", [], {})
+                for alias in field_aliases[field]
+            ):
+                return field
+
+        return None
+
     def _discovery_guidance(
         self,
         state: ConversationState,
         user_message: str = "",
     ) -> str:
         """
-        Build explicit control guidance for the LLM.
+        Build control guidance for the LLM.
 
-        The model may phrase the question naturally, but should not invent a
-        lower-value discovery sequence when the deterministic engine has a
-        known discriminator to ask.
+        The guidance tells the model what the deterministic layer considers
+        the next high-value target. It also explicitly authorises the model
+        to deviate when the visitor's latest message doesn't fit the target —
+        a topic change, an unrelated question, or a fresh problem must be
+        answered in the visitor's own terms first. That authorisation is what
+        prevents an arbitrary reply on a context change.
         """
         problem_state = self._problem_state(state, user_message)
         target = self.problem_state_engine.next_question(problem_state)
@@ -107,10 +196,24 @@ class IntakeAgent:
             f"- Next high-value target: {target or 'no specific target'}",
         ]
 
+        # A greenfield project has its own target vocabulary. Spell it out so
+        # the LLM doesn't fall back to the generic acquisition/conversion phrasing.
+        if problem_state.active_problem == "website_project":
+            lines.append(
+                "- Context: This is a NEW WEBSITE PROJECT. The visitor is "
+                "commissioning a website, not diagnosing an existing one. "
+                "Do NOT ask whether the issue is traffic vs conversion."
+            )
+
         if target:
             lines.append(
-                "- Instruction: Ask about the next high-value target above before "
-                "falling back to generic goals/budget/timeline discovery."
+                "- Guidance: The next high-value target above is a suggestion, "
+                "not a script. If the visitor just changed topic, asked an "
+                "unrelated question, or said something that doesn't fit the "
+                "target, respond to what they actually said first, in your own "
+                "words, and only then return to the target if it fits naturally. "
+                "Your judgement about what the visitor needs right now takes "
+                "precedence over the target when the two conflict."
             )
 
         return "\n".join(lines)
@@ -131,9 +234,11 @@ class IntakeAgent:
         """
         Advance the discovery conversation by one turn.
 
-        The deterministic problem model chooses the discovery target. The LLM
-        remains responsible for natural-language response generation and field
-        extraction.
+        The deterministic problem model proposes the next discovery target.
+        The LLM owns natural-language response generation and field extraction.
+        The LLM's own reply is kept unless it drifted from the target, in
+        which case the deterministic fallback is used — AI-first with a
+        deterministic safety net.
 
         Returns {"response", "extracted", "discovery_complete", "model_used", "cost"}.
         """
@@ -157,11 +262,15 @@ class IntakeAgent:
             "\n\n"
             + discovery_guidance
             + "\n\n"
-            "IMPORTANT: Treat the deterministic discovery control above as the "
-            "decision layer. Do not repeatedly ask for information already present. "
-            "If the visitor has stated multiple problems, reason from the active "
-            "problem and ask the missing discriminator that most reduces uncertainty. "
-            "Do not ask for email merely because discovery has started."
+            "IMPORTANT: The deterministic discovery control above is guidance, "
+            "not a script. If the visitor's latest message changes topic, asks "
+            "something unrelated, or introduces a new problem, respond to what "
+            "they actually said first — in your own words — and only return to "
+            "the target if it fits naturally. Do not repeatedly ask for "
+            "information already present. If the visitor has stated multiple "
+            "problems, reason from the active problem and ask the missing "
+            "discriminator that most reduces uncertainty. Do not ask for email "
+            "merely because discovery has started."
         )
 
         messages: List[Dict[str, str]] = [{"role": "system", "content": prompt}]
@@ -212,6 +321,9 @@ class IntakeAgent:
                 self._suggestion_field_for_target(next_target)
             )
 
+        # AI-first response ownership.
+        # The LLM's reply stands unless it genuinely missed the target. Only
+        # then does the deterministic fallback replace it.
         next_target = self.problem_state_engine.next_question(updated_problem_state)
         model_response = data.get("response") or ""
         response = model_response
@@ -276,7 +388,7 @@ class IntakeAgent:
         }
 
     async def generate_brief(self, state: ConversationState) -> Dict[str, Any]:
-        """Produce the final structured brief for the sales team."""
+        """Produce the final structured brief for our sales team."""
         description = self._project_description(state)
         match = await self.match_services(description, state)
 
@@ -385,6 +497,11 @@ class IntakeAgent:
         target = ProblemStateEngine().next_question(problem_state)
         target_question = ProblemStateEngine.QUESTION_CATALOG.get(target) if target else None
 
+        # A greenfield project has its own question vocabulary that differs from
+        # the catalog. Supply the project variant when appropriate.
+        if problem_state.active_problem == "website_project" and target:
+            target_question = IntakeAgent._project_target_question(target) or target_question
+
         priority: List[str] = []
         if target and target_question:
             priority.append(
@@ -396,23 +513,82 @@ class IntakeAgent:
         return "\n".join(priority) if priority else "(everything needed has been collected)"
 
     @staticmethod
+    def _project_target_question(target: str) -> Optional[str]:
+        """Project-context phrasing for the goal / current_state targets."""
+        if target == "goal":
+            return (
+                "What are you mainly hoping the new website will do for the "
+                "business, for example generate enquiries, showcase your services, "
+                "or sell online?"
+            )
+        if target == "current_state":
+            return (
+                "Do you already have a website you're replacing, or would this "
+                "be your first one?"
+            )
+        return None
+
+    @staticmethod
     def _is_complete(data: Dict[str, Any]) -> bool:
         return all(data.get(f) for f in REQUIRED_FOR_BRIEF)
 
     @staticmethod
     def _response_addresses_target(response: str, target: str) -> bool:
-        """Conservative deterministic guard preventing generic discovery drift."""
+        """Deterministic guard against generic discovery drift.
+
+        A response "addresses" the target when every required group has at
+        least one matching term in the response text. The groups are
+        deliberately generous, so natural LLM phrasing in our voice passes
+        the guard without the fallback firing unnecessarily.
+        """
         text = (response or "").lower()
         groups = {
-            "traffic_vs_conversion": (("traffic", "visitors", "site", "website"), ("contact", "conversion", "convert", "buy", "lead")),
-            "conversion_mechanism": (("visit", "visitor", "website", "site"), ("contact", "quote", "call", "leave", "convert", "buy")),
-            "goal": (("goal", "outcome", "result", "improve", "achieve"),),
-            "priority": (("priority", "biggest", "main", "impact", "important"),),
-            "ai_audience": (("ai",), ("customer", "client", "team", "internal", "employee")),
-            "ai_process": (("ai",), ("process", "task", "handle", "automate", "improve")),
-            "budget_strategy": (("budget", "limited", "afford", "spend"), ("phase", "scope", "first", "initial", "start")),
-            "timeline": (("timeline", "when", "quickly", "soon", "live", "deadline"),),
-            "current_state": (("today", "currently", "existing", "have in place", "current"),),
+            "traffic_vs_conversion": (
+                ("traffic", "visitors", "people", "site", "website", "reach"),
+                ("contact", "conversion", "convert", "buy", "lead", "get in touch",
+                 "reach out", "purchase", "enquire", "inquire", "sales"),
+            ),
+            "conversion_mechanism": (
+                ("visit", "visitor", "people", "website", "site", "land", "landing"),
+                ("contact", "quote", "call", "leave", "convert", "buy", "next",
+                 "happen", "drop", "bounce", "reach out", "enquire", "inquire"),
+            ),
+            "goal": (
+                # Wide enough to accept both generic and project-context phrasing.
+                ("goal", "outcome", "result", "improve", "achieve", "hoping",
+                 "want", "expect", "purpose", "aim", "accomplish", "deliver",
+                 "website to do", "website should do", "website to achieve",
+                 "bring in", "generate", "enquiries", "enquiries from"),
+            ),
+            "priority": (
+                ("priority", "biggest", "main", "impact", "important", "first",
+                 "matters most", "urgent"),
+            ),
+            "ai_audience": (
+                ("ai", "automation", "chatbot", "assistant"),
+                ("customer", "client", "team", "internal", "employee", "user",
+                 "audience", "shopper"),
+            ),
+            "ai_process": (
+                ("ai", "automation", "chatbot", "assistant"),
+                ("process", "task", "handle", "automate", "improve", "serve",
+                 "do", "help with", "take over"),
+            ),
+            "budget_strategy": (
+                ("budget", "limited", "afford", "spend", "cost", "investment"),
+                ("phase", "scope", "first", "initial", "start", "smallest",
+                 "pilot"),
+            ),
+            "timeline": (
+                ("timeline", "when", "quickly", "soon", "live", "deadline",
+                 "start", "launch", "kick off", "timeframe"),
+            ),
+            "current_state": (
+                ("today", "currently", "existing", "have in place", "current",
+                 "already have", "replacing", "replace", "first one", "your first",
+                 "upgrade", "redesign", "rebuild", "starting point", "setup",
+                 "in place"),
+            ),
         }
         target_groups = groups.get(target)
         if not target_groups:
@@ -441,61 +617,31 @@ class IntakeAgent:
         Deterministic fallback.
 
         High-value problem questions take precedence over the old fixed field
-        sequence. Generic discovery remains the safety net.
+        sequence. Generic discovery remains the safety net. Every question is
+        written in our voice — the voice of a human on our team, not a form.
         """
-        target_questions = {
-            "traffic_vs_conversion": (
-                "When you say you're not getting enough customers online, "
-                "is the bigger issue getting enough people to the site, or "
-                "getting visitors to actually contact or buy?"
-            ),
-            "conversion_mechanism": (
-                "When people visit the site, what usually happens next? "
-                "Do they contact you, request a quote, call, or mostly leave?"
-            ),
-            "current_state": (
-                "What do you have in place today, and what's working or not working?"
-            ),
-            "goal": (
-                "What's the main business outcome you want to improve?"
-            ),
-            "priority": (
-                "Of the problems you've mentioned, which one is having the biggest "
-                "impact right now?"
-            ),
-            "ai_audience": (
-                "When you say you want AI, is it mainly for customers, for your "
-                "internal team, or both?"
-            ),
-            "ai_process": (
-                "What part of that customer or internal process would you want AI "
-                "to handle or improve?"
-            ),
-            "budget_strategy": (
-                "You mentioned budget is limited. Should we focus on the smallest "
-                "useful first phase, or are you trying to define the full project scope?"
-            ),
-            "timeline": (
-                "How quickly do you need the first useful version or result?"
-            ),
-        }
+        # Project-context targets use their own question wording.
+        if problem_state is not None and problem_state.active_problem == "website_project":
+            project_question = IntakeAgent._project_target_question(target) if target else None
+            if project_question:
+                return project_question
 
-        if target in target_questions:
-            return target_questions[target]
+        if target in TARGET_QUESTION_FALLBACKS:
+            return TARGET_QUESTION_FALLBACKS[target]
 
         for field, question in DISCOVERY_FIELDS.items():
             if not data.get(field):
                 return {
                     "goals": "Got it — what's the main outcome you're hoping this project delivers?",
-                    "current_state": "Understood. What do you have in place today — an existing site or process I should know about?",
+                    "current_state": "Understood. What do you have in place today — an existing site or process we should know about?",
                     "budget_band": "That helps. Do you have a rough budget band in mind for this?",
                     "timeline": "And when are you hoping to have this live?",
-                    "constraints": "Are there any constraints on your side I should factor in — existing tools, compliance, or internal resourcing?",
+                    "constraints": "Are there any constraints on your side we should factor in — existing tools, compliance, or internal resourcing?",
                     "success_criteria": "How would you judge whether this project worked?",
                     "email": "What's the best email for our team to follow up on?",
                 }[field]
 
-        return "Thanks — that gives me a good picture. Anything else you'd like the team to know?"
+        return "Thanks — that gives us a good picture. Anything else you'd like our team to know?"
 
     @staticmethod
     def _fallback_summary(state: ConversationState) -> str:
