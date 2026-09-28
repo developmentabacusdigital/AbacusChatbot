@@ -1,88 +1,145 @@
+
 """
 Abacus Digital Chatbot - Configuration
 Settings and environment variables management.
 """
 
-from pydantic_settings import BaseSettings
+from pathlib import Path
 from typing import List
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# ---------------------------------------------------------------------------
+# Environment file
+# ---------------------------------------------------------------------------
+# config.py lives at:
+#   <project_root>/backend/app/config.py
+#
+# Therefore:
+#   parents[0] -> backend/app
+#   parents[1] -> backend
+#   parents[2] -> project root
+#
+# Resolving the env file from __file__ makes configuration independent of the
+# directory from which uvicorn, pytest, Vercel, or another process is started.
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ENV_FILE = BACKEND_DIR / ".env"
 
 
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
 
+    # -----------------------------------------------------------------------
     # API Keys
+    # -----------------------------------------------------------------------
     openrouter_api_key: str = ""
 
+    # -----------------------------------------------------------------------
     # Calendly
+    # -----------------------------------------------------------------------
     calendly_url: str = "https://calendly.com/abacusdigital/discovery"
 
+    # -----------------------------------------------------------------------
     # CORS
-    cors_origins: str = "https://www.abacusdigital.net,https://abacusdigital.net,http://localhost:8000,http://localhost:3000,http://127.0.0.1:8000,http://127.0.0.1:5500"
+    # -----------------------------------------------------------------------
+    cors_origins: str = (
+        "https://www.abacusdigital.net,"
+        "https://abacusdigital.net,"
+        "http://localhost:8000,"
+        "http://localhost:3000,"
+        "http://127.0.0.1:8000,"
+        "http://127.0.0.1:5500"
+    )
 
-    # --- Database (Postgres — Neon or any standard Postgres works) ---
-    # Use Neon's *pooled* connection string here (the one with "-pooler" in the
-    # hostname). A serverless function can spin up many concurrent instances, each
-    # holding its own small connection pool; going through Neon's PgBouncer endpoint
-    # keeps that from exhausting the underlying Postgres connection limit.
+    # -----------------------------------------------------------------------
+    # Database
+    # -----------------------------------------------------------------------
+    # Use Neon's pooled connection string here (the one with "-pooler" in
+    # the hostname). A serverless function can spin up many concurrent
+    # instances, each holding its own small connection pool; going through
+    # Neon's PgBouncer endpoint keeps that from exhausting the underlying
+    # Postgres connection limit.
     database_url: str = ""
     database_pool_min_size: int = 1
     database_pool_max_size: int = 5
 
-    # --- Vector search / embeddings ---
+    # -----------------------------------------------------------------------
+    # Vector search / embeddings
+    # -----------------------------------------------------------------------
     # Legacy Google public index is 768D and remains available for rollback.
     legacy_embedding_dimensions: int = 768
     legacy_embedding_model: str = "gemini-embedding-001"
     google_api_key: str = ""
 
-    # Active public RAG index. The OpenRouter migration uses a separate table
-    # because vectors from different spaces cannot be compared directly.
+    # Active public RAG index.
+    # The OpenRouter migration uses a separate table because vectors from
+    # different embedding spaces cannot be compared directly.
     public_rag_index: str = "legacy"
     public_embedding_provider: str = "openrouter"
     public_embedding_model: str = "google/gemini-embedding-001"
     public_embedding_dimensions: int = 3072
 
-    # Legacy authenticated-client index remains on the original Google 768D space
-    # until it is deliberately migrated.
+    # Legacy authenticated-client index remains on the original Google
+    # 768D space until it is deliberately migrated.
     client_embedding_provider: str = "google"
 
-    # --- Scheduled jobs (Vercel Cron hits these instead of an in-process loop) ---
-    # Vercel sends "Authorization: Bearer <CRON_SECRET>" automatically on cron-
-    # triggered requests when this env var is set on the project; the admin key also
-    # works so the same endpoints can still be triggered manually.
+    # -----------------------------------------------------------------------
+    # Scheduled jobs
+    # -----------------------------------------------------------------------
+    # Vercel sends "Authorization: Bearer <CRON_SECRET>" automatically on
+    # cron-triggered requests when this env var is set on the project.
+    # The admin key also works so the same endpoints can still be triggered
+    # manually.
     cron_secret: str = ""
 
-    # Rate Limiting
+    # -----------------------------------------------------------------------
+    # Rate limiting
+    # -----------------------------------------------------------------------
     max_messages_per_session: int = 100
     max_sessions_per_ip_per_hour: int = 20
 
+    # -----------------------------------------------------------------------
     # Knowledge Base
+    # -----------------------------------------------------------------------
     knowledge_base_path: str = "./data/knowledge/abacus_kb.json"
 
-    # --- Site crawling / re-indexing (7.1) ---
+    # -----------------------------------------------------------------------
+    # Site crawling / re-indexing
+    # -----------------------------------------------------------------------
     site_base_url: str = "https://www.abacusdigital.net"
     crawl_enabled: bool = True
     crawl_max_pages: int = 120
     crawl_timeout_seconds: int = 20
     reindex_interval_hours: int = 24
 
-    # --- Admin / internal dashboard (7.4) ---
+    # -----------------------------------------------------------------------
+    # Admin / internal dashboard
+    # -----------------------------------------------------------------------
     admin_api_key: str = ""
 
-    # --- Transactional email (Phase 2, 9.1) ---
+    # -----------------------------------------------------------------------
+    # Transactional email
+    # -----------------------------------------------------------------------
     # provider: "resend" | "brevo" | "none"
     email_provider: str = "none"
     resend_api_key: str = ""
     brevo_api_key: str = ""
     email_from: str = "Abacus Digital <hello@abacusdigital.net>"
     email_reply_to: str = "hello@abacusdigital.net"
-    # When true, outbound follow-up emails queue for human approval instead of sending
+
+    # When true, outbound follow-up emails queue for human approval instead
+    # of sending.
     email_require_approval: bool = True
-    # Internal alert the moment a visitor's name + email are both known. Sent to the
-    # team, not the visitor, so it bypasses approval like an escalation does. Empty
-    # (default) disables the notification entirely.
+
+    # Internal alert the moment a visitor's name + email are both known.
+    # Sent to the team, not the visitor, so it bypasses approval like an
+    # escalation does. Empty (default) disables the notification entirely.
     lead_notification_email: str = ""
 
-    # --- CRM mirror (7.4, optional) ---
+    # -----------------------------------------------------------------------
+    # CRM mirror
+    # -----------------------------------------------------------------------
     # provider: "airtable" | "hubspot" | "none"
     crm_provider: str = "none"
     airtable_api_key: str = ""
@@ -90,27 +147,43 @@ class Settings(BaseSettings):
     airtable_table: str = "Leads"
     hubspot_access_token: str = ""
 
-    # --- Phase 3: client auth ---
+    # -----------------------------------------------------------------------
+    # Phase 3: client auth
+    # -----------------------------------------------------------------------
     client_auth_enabled: bool = True
     magic_link_ttl_minutes: int = 20
     client_session_ttl_hours: int = 72
     client_portal_url: str = "https://www.abacusdigital.net/client"
     account_manager_email: str = "accounts@abacusdigital.net"
 
+    # -----------------------------------------------------------------------
+    # Derived configuration
+    # -----------------------------------------------------------------------
     @property
     def cors_origins_list(self) -> List[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        """Return configured CORS origins as a cleaned list."""
+        return [
+            origin.strip()
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        extra = "ignore"
+    # -----------------------------------------------------------------------
+    # Pydantic settings configuration
+    # -----------------------------------------------------------------------
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE,
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
 
-# --- Model Routing Configuration ---
+# ---------------------------------------------------------------------------
+# Model Routing Configuration
+# ---------------------------------------------------------------------------
 # Maps task types to OpenRouter model preferences (cheapest -> strongest).
-# Fallback is always at least as capable as primary (9.3: "retry once on a stronger model").
-
+# Fallback is always at least as capable as primary
+# ("retry once on a stronger model").
 MODEL_ROUTING = {
     "intent_classification": {
         "primary": "meta-llama/llama-3.1-8b-instruct",
@@ -159,7 +232,10 @@ MODEL_ROUTING = {
     },
 }
 
-# --- System Prompts ---
+
+# ---------------------------------------------------------------------------
+# System Prompts
+# ---------------------------------------------------------------------------
 
 SYSTEM_PROMPT_BASE = """You are the Abacus Digital AI assistant, embedded on the Abacus Digital website (https://www.abacusdigital.net/).
 
@@ -187,7 +263,13 @@ STRICT RULES:
 6. Always cite which service or page your information comes from when answering service questions
 7. If you reference services, use the official names from the Abacus Digital service lineup"""
 
-CONSENT_NOTICE = "👋 Hi! I'm the Abacus Digital assistant. I can help you learn about our services, answer questions, or connect you with our team. Just a quick note — this chat may be recorded to help us follow up with you. How can I help you today?"
+
+CONSENT_NOTICE = (
+    "👋 Hi! I'm the Abacus Digital assistant. I can help you learn about our services, "
+    "answer questions, or connect you with our team. Just a quick note — this chat may "
+    "be recorded to help us follow up with you. How can I help you today?"
+)
+
 
 QUALIFICATION_PROMPT = """You are conducting a natural lead qualification conversation. You need to collect the following information through friendly dialogue — NOT as a rigid form:
 
@@ -212,13 +294,17 @@ Conversation so far:
 
 Respond naturally to continue the qualification conversation."""
 
+
 BOOKING_PROMPT = """The visitor has qualified for a discovery call. Naturally transition to offering a booking.
 
 Calendly URL: {calendly_url}
 
 Be enthusiastic but not pushy. Summarize what you've learned about their needs and explain why a discovery call would be valuable for them. Include the booking link."""
 
-# --- Phase 2: Agentic intake ---
+
+# ---------------------------------------------------------------------------
+# Phase 2: Agentic intake
+# ---------------------------------------------------------------------------
 
 INTAKE_SYSTEM_PROMPT = """You are the Abacus Digital discovery agent. A visitor has described a concrete project need, and your job is to run a structured but natural discovery conversation that produces a project brief the sales team can act on.
 
@@ -279,6 +365,7 @@ Respond with ONLY a JSON object:
   "suggested_replies": ["<short option 1>", "<short option 2>", "..."]
 }}"""
 
+
 BRIEF_GENERATION_PROMPT = """You are producing the final project brief that the Abacus Digital sales team will read before their discovery call. Accuracy matters more than polish: never invent a fact the visitor did not give you.
 
 DISCOVERY DATA:
@@ -308,6 +395,7 @@ Produce ONLY a JSON object:
 
 Use "Not disclosed" or an empty list where the visitor genuinely did not say. Do NOT guess."""
 
+
 SERVICE_MATCHING_PROMPT = """You are matching a prospect's project onto Abacus Digital's service lines and deciding whether a multi-service bundle is warranted.
 
 SERVICE LINES AND WHAT THEY COVER:
@@ -332,7 +420,10 @@ Return ONLY a JSON object:
 
 Only include supporting services that genuinely serve the stated goal. An empty list is a valid, and often correct, answer."""
 
-# --- Phase 3: Client support ---
+
+# ---------------------------------------------------------------------------
+# Phase 3: Client support
+# ---------------------------------------------------------------------------
 
 CLIENT_SUPPORT_SYSTEM_PROMPT = """You are the Abacus Digital client support assistant. You are speaking with an AUTHENTICATED existing client: {client_name} at {client_company}.
 
@@ -350,9 +441,11 @@ RULES:
 
 Respond conversationally."""
 
+
 ESCALATION_MESSAGE = """I've flagged this for your account manager, {manager_email}, along with a summary of our conversation. They'll follow up with you directly.
 
 If it's urgent, you can also reach the team at https://www.abacusdigital.net/contact."""
+
 
 TRANSCRIPT_SUMMARY_PROMPT = """Summarise this website chat conversation for the Abacus Digital sales team. Be factual and brief — no marketing language, no speculation about intent the visitor did not express.
 
@@ -366,6 +459,7 @@ Return ONLY a JSON object:
   "next_step": "<the single most useful next action for a human, e.g. 'Send web design case studies' or 'No action - price shopper'>"
 }}"""
 
+
 TITLE_GENERATION_PROMPT = """Write a short title (3-6 words) that a sales team member would recognise this chat by later, based on the excerpt below. No quotation marks, no trailing punctuation, no generic titles like "Chat" or "Conversation".
 
 CONVERSATION EXCERPT:
@@ -374,4 +468,7 @@ CONVERSATION EXCERPT:
 Respond with ONLY the title text, nothing else."""
 
 
+# ---------------------------------------------------------------------------
+# Global settings instance
+# ---------------------------------------------------------------------------
 settings = Settings()
