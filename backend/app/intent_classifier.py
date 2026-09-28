@@ -22,10 +22,43 @@ BOOKING_KEYWORDS = {
     "book an appointment", "talk to sales", "get on a call",
 }
 DELETION_KEYWORDS = {"delete my data", "remove my data", "forget me", "gdpr", "erase my data", "data deletion", "delete this chat"}
+
+# Only multi-word phrases that unambiguously request a person RIGHT NOW. Bare
+# "human" does NOT count — it appears in system requirements like "a human
+# should take over", which describes an escalation rule, not a handoff request.
 HANDOFF_KEYWORDS = {
     "speak to a human", "talk to a human", "speak to someone", "talk to someone",
     "real person", "speak to a person", "human agent", "customer service",
+    "want a person", "need a person", "want to talk to",
+    "speak to a representative", "talk to a representative",
+    "speak to support", "talk to support", "human support",
+    "want an agent", "need an agent", "connect me to",
+    "let me talk to", "let me speak to",
 }
+
+# Phrases that indicate the message is describing a SYSTEM REQUIREMENT about
+# escalation behaviour, not requesting a handoff. These veto the fast-path
+# handoff match when present.
+HANDOFF_DESCRIPTION_MARKERS = (
+    "should take over",
+    "should escalate",
+    "needs to escalate",
+    "must escalate",
+    "should be able to take over",
+    "should be able to escalate",
+    "if the ai can't",
+    "if the ai cannot",
+    "if the bot can't",
+    "if the bot cannot",
+    "if it can't answer",
+    "if it cannot answer",
+    "escalate to a human",
+    "escalate to a person",
+    "escalation path",
+    "hand off to",
+    "handoff to",
+    "hand over to",
+)
 
 
 class IntentClassifier:
@@ -71,9 +104,12 @@ class IntentClassifier:
         if any(kw in message_lower for kw in DELETION_KEYWORDS):
             return {"intent": Intent.DATA_DELETION, "confidence": 0.95, "details": ""}
 
-        # Explicit request for a person
+        # Explicit request for a person — but ONLY when the message is not
+        # describing an escalation requirement. "If the AI can't answer, a
+        # human should take over" describes the AI system, not a handoff.
         if any(kw in message_lower for kw in HANDOFF_KEYWORDS):
-            return {"intent": Intent.HUMAN_HANDOFF, "confidence": 0.9, "details": ""}
+            if not self._describes_escalation_requirement(message_lower):
+                return {"intent": Intent.HUMAN_HANDOFF, "confidence": 0.9, "details": ""}
 
         # Booking (multi-word phrases only)
         if any(kw in message_lower for kw in BOOKING_KEYWORDS):
@@ -92,6 +128,23 @@ class IntentClassifier:
             return {"intent": Intent.FAREWELL, "confidence": 0.9, "details": ""}
 
         return None
+
+    @staticmethod
+    def _describes_escalation_requirement(message_lower: str) -> bool:
+        """True when the message describes a SYSTEM requirement about escalation.
+
+        Examples that describe a requirement, not a request:
+          - "if the ai can't answer, a human should take over"
+          - "it should escalate to a person"
+          - "if it can't answer, escalate to support"
+
+        These are behaviour descriptions for a system being scoped, not a
+        request to be connected to a person in the current conversation.
+        """
+        return any(
+            marker in message_lower
+            for marker in HANDOFF_DESCRIPTION_MARKERS
+        )
 
     async def _llm_classify(
         self,
@@ -125,7 +178,24 @@ Categories:
 - "greeting": Hello, hi, hey, etc.
 - "farewell": Goodbye, thanks, that's all, etc.
 - "data_deletion": User wants their data deleted
-- "human_handoff": User explicitly wants to speak with a person
+- "human_handoff": User explicitly requests to be connected to a person right now
+
+IMPORTANT — human_handoff vs project_intake:
+A message that DESCRIBES how a system should behave is project_intake, not
+human_handoff. The visitor is specifying a requirement, not asking to be
+transferred. Examples that are project_intake:
+  - "If the AI can't answer something, a human should take over."
+  - "It should escalate to support when needed."
+  - "The chatbot needs a human handoff path."
+
+Only classify as human_handoff when the visitor is asking to be connected
+to a person in the CURRENT conversation. Examples:
+  - "Can I speak to a human?"
+  - "I want to talk to someone."
+  - "Please connect me to a real person."
+
+If a message contains both a project description and an escalation rule,
+classify as project_intake.
 
 Respond with ONLY a JSON object:
 {{"intent": "<category>", "confidence": <0.0-1.0>, "details": "<brief reason>"}}"""

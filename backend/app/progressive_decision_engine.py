@@ -28,61 +28,22 @@ class ProgressiveDecision:
     diagnosis: Optional[str] = None
 
 
-# ----------------------------------------------------------------------
-# Traffic-vs-conversion gate
-# ----------------------------------------------------------------------
-#
-# This is the single highest-value discriminator for any website/customer
-# acquisition problem: is the bottleneck getting people TO the site, or
-# getting people who are already there to convert? Until this is resolved,
-# any other website-discovery question (conversion mechanism, current
-# state, goals, etc.) is premature because you cannot usefully ask "where does
-# the journey break down" before knowing whether visitors are showing up
-# in the first place.
-#
-# Before this fix, "traffic_vs_conversion" did not exist anywhere in the
-# Phase 2 evidence vocabulary, so the discriminator selector (which scores
-# candidates drawn from ProgressiveProblemSolver.HYPOTHESES) could never
-# surface it — it had no candidate to select. That is what let a
-# downstream, less relevant target (e.g. "conversion_mechanism") win by
-# default on the very first turn, and it is also what let the "continue"
-# fallback fire (and open the lead-capture gate) when the selector
-# legitimately found nothing to ask about.
-#
-# Rather than guess at the internals of DiscriminatorSelector /
-# ProgressiveProblemSolver (not part of this change set), this discriminator
-# is resolved deterministically, in-layer, from Phase 1's known facts. It
-# takes priority over the solver/selector for exactly one question, and only
-# while it is genuinely unresolved and genuinely relevant — every other
-# decision path (multi-problem discovery, AI discovery, diagnosis,
-# continuation) is untouched.
 TRAFFIC_VS_CONVERSION_QUESTION = (
     "Is the bigger issue getting enough people to the website, or getting "
     "existing visitors to contact or buy?"
 )
 
-# Substrings that indicate the current problem/context is a website
-# acquisition or conversion problem. Matched against active_problem,
-# problem keys, and known_facts — case-insensitive so natural phrasing
-# variants ("I don't have enough customers online", "people visit but
-# don't contact us") are recognized without depending on exact wording.
-# Deliberately excludes generic business words like "customer" or "lead":
-# those appear just as often in a pure AI/automation request ("AI to help
-# our customers") and would otherwise let the gate misfire on a
-# conversation that has no website-traffic signal at all.
+
 _WEBSITE_ACQUISITION_MARKERS = (
     "traffic",
     "conversion",
     "website",
-    "acqui",  # acquisition / acquire
+    "acqui",
     "online",
     "visitor",
 )
 
-# Same idea, scoped to when an AI/automation requirement has actually been
-# introduced — this must stay independent of the website markers above so
-# an AI hypothesis can never hijack a pure website acquisition/conversion
-# conversation (and vice versa).
+
 _AI_CONTEXT_MARKERS = (
     "ai",
     "chatbot",
@@ -92,9 +53,6 @@ _AI_CONTEXT_MARKERS = (
 )
 
 
-# Explicit visitor-provided signals that answer the conversion-mechanism
-# discriminator. These describe WHERE the conversion journey breaks, rather
-# than merely saying that conversion is low.
 _CONVERSION_MECHANISM_MARKERS = (
     "no clear call to action",
     "not clear what to click",
@@ -133,6 +91,126 @@ _CONVERSION_MECHANISM_MARKERS = (
 )
 
 
+# ---------------------------------------------------------------------------
+# New-website-project vs existing-website-problem disambiguation
+# ---------------------------------------------------------------------------
+#
+# The traffic-vs-conversion gate is correct for an EXISTING website problem:
+# the visitor has a live site and we need to know whether the bottleneck is
+# acquisition or conversion. It is WRONG for a NEW website project: the
+# visitor has not built the site yet, so asking "is the bigger issue getting
+# enough people to the website, or getting existing visitors to contact or
+# buy?" is logically premature.
+#
+# Detection is deliberately narrow. A new-project message must contain an
+# explicit create/build/redesign signal AND must NOT contain any existing-site
+# problem signal. Absence of the latter is the safety condition: "we want to
+# redesign our website because it isn't converting" is an existing problem,
+# not a greenfield project.
+
+_NEW_WEBSITE_PROJECT_MARKERS = (
+    "want to make a website",
+    "want to create a website",
+    "want to build a website",
+    "want a website",
+    "need a website",
+    "need to make a website",
+    "need to create a website",
+    "need to build a website",
+    "looking to build a website",
+    "looking for a website",
+    "looking for someone to build",
+    "build a website",
+    "build our website",
+    "build my website",
+    "make a website",
+    "make our website",
+    "make my website",
+    "create a website",
+    "create our website",
+    "create my website",
+    "design a website",
+    "design our website",
+    "design my website",
+    "new website",
+    "brand new website",
+    "redesign our website",
+    "redesign my website",
+    "redesign the website",
+    "rebuild our website",
+    "rebuild my website",
+    "rebuild the website",
+    "we don't have a website",
+    "we do not have a website",
+    "don't have a website",
+    "do not have a website",
+    "no website yet",
+    "first website",
+    "completely new website",
+)
+
+# Any of these in the same message means the visitor is describing a live
+# site with a problem, not commissioning a new build. Checked as a hard veto.
+_EXISTING_WEBSITE_PROBLEM_MARKERS = (
+    "traffic",
+    "visitors",
+    "not converting",
+    "isn't converting",
+    "is not converting",
+    "no leads",
+    "not enough leads",
+    "nobody contacts",
+    "no one contacts",
+    "few people contact",
+    "not many people contact",
+    "nobody calls",
+    "no one calls",
+    "not getting enquiries",
+    "not getting inquiries",
+    "not getting customers",
+    "losing customers",
+    "losing leads",
+    "losing sales",
+    "outdated",
+    "slow",
+    "broken",
+    "isn't working",
+    "is not working",
+    "doesn't work",
+    "does not work",
+    "contact form",
+    "conversion",
+    "converting",
+    "click through",
+    "click-through",
+    "ctr",
+    "bounce",
+    "drop off",
+    "drop-off",
+    "bounces",
+    "we already have a website",
+    "we have a website",
+    "existing website",
+    "current website",
+    "our current site",
+    "our existing site",
+)
+
+# Greenfield project discovery questions. The wording matches the
+# orchestrator's project fallback list so its repeat detection recognises
+# them (TARGET_QUESTION_MARKERS in chat_orchestrator.py).
+_NEW_WEBSITE_PROJECT_QUESTIONS = {
+    "goal": (
+        "What are you mainly hoping the new website will do for the business, "
+        "for example generate enquiries, showcase your services, or sell online?"
+    ),
+    "current_state": (
+        "Do you already have a website you're replacing, or would this be "
+        "your first one?"
+    ),
+}
+
+
 class ProgressiveDecisionEngine:
     """
     Phase 2 deterministic decision layer.
@@ -143,7 +221,11 @@ class ProgressiveDecisionEngine:
                 ↓
         evidence normalization
                 ↓
-        traffic-vs-conversion gate (deterministic, highest priority)
+        new-website-project veto
+                ↓
+        traffic-vs-conversion gate
+                ↓
+        AI evidence completion gate
                 ↓
         relevant hypothesis selection
                 ↓
@@ -170,10 +252,6 @@ class ProgressiveDecisionEngine:
             diagnosis_stabilizer or DiagnosisStabilizer()
         )
 
-    # ------------------------------------------------------------------
-    # Main decision loop
-    # ------------------------------------------------------------------
-
     def evaluate(self, state: Any) -> ProgressiveDecision:
         self._ingest_state_evidence(state)
 
@@ -182,22 +260,132 @@ class ProgressiveDecisionEngine:
         known_evidence = self._known_evidence(state)
         known_facts = getattr(state, "known_facts", {}) or {}
 
-        # Deterministic override: resolve traffic-vs-conversion before any
-        # other website-discovery question is allowed to be asked. Returns
-        # None (falls through to normal scoring) once the discriminator is
-        # resolved, or when the conversation isn't a website-acquisition
-        # problem at all (so AI-only or unrelated discovery is unaffected).
-        gate_decision = self._traffic_vs_conversion_gate(state, known_evidence)
+        # --------------------------------------------------------------
+        # New-website-project veto
+        # --------------------------------------------------------------
+        #
+        # A brand-new website project must not enter the traffic-vs-conversion
+        # gate or the conversion-mechanism follow-up. Those questions assume a
+        # live site with visitors. A new-project conversation should proceed
+        # through ordinary goal/audience discovery.
+        #
+        # This is intentionally a hard veto, not a soft preference: the gate
+        # question is not merely suboptimal for a new project, it is wrong.
+        if self._is_new_website_project(state, known_evidence):
+            if solver_decision.action == "diagnose":
+                return ProgressiveDecision(
+                    action="diagnose",
+                    reason=solver_decision.reason,
+                    hypothesis=solver_decision.hypothesis,
+                    confidence=solver_decision.confidence,
+                    evidence_needed=solver_decision.evidence_needed,
+                )
+            # Defer to the selector for the next non-website-problem target
+            # (typically "goal"). If nothing useful remains, continue.
+            selection = self.discriminator_selector.select(
+                known_evidence=known_evidence,
+                unresolved_hypotheses=[],
+                preferred_targets=["goal", "current_state"],
+            )
+            if selection.target and selection.target not in {
+                "traffic_vs_conversion",
+                "conversion_mechanism",
+            }:
+                return ProgressiveDecision(
+                    action="ask",
+                    target=selection.target,
+                    question=_NEW_WEBSITE_PROJECT_QUESTIONS.get(
+                        selection.target,
+                        selection.question,
+                    ),
+                    reason=selection.reason,
+                    hypothesis=None,
+                    confidence=0.0,
+                    evidence_needed=[selection.target],
+                )
+            return ProgressiveDecision(
+                action="continue",
+                reason=(
+                    "The visitor is starting a new website project, so the "
+                    "traffic-vs-conversion gate does not apply. Continuing "
+                    "with ordinary project discovery."
+                ),
+                hypothesis=None,
+                confidence=0.0,
+                evidence_needed=[],
+            )
+
+        # --------------------------------------------------------------
+        # AI problem completion gate
+        # --------------------------------------------------------------
+
+        active_problem = str(
+            getattr(state, "active_problem", "") or ""
+        ).lower()
+
+        ai_context = any(
+            marker in active_problem
+            for marker in _AI_CONTEXT_MARKERS
+        )
+
+        ai_audience = known_evidence.get("ai_audience")
+        ai_process = known_evidence.get("ai_process")
+
+        if ai_context and ai_audience and ai_process:
+            audience = str(ai_audience).strip().lower()
+
+            if audience == "customers":
+                hypothesis = "customer_ai_use_case"
+                diagnosis = (
+                    "A customer-facing AI support use case has been identified: "
+                    f"{ai_process} "
+                    "The next step is to define the scope, knowledge sources, "
+                    "and escalation path for that interaction."
+                )
+            else:
+                hypothesis = "internal_ai_use_case"
+                diagnosis = (
+                    "An internal AI use case has been identified: "
+                    f"{ai_process} "
+                    "The next step is to define the scope, knowledge sources, "
+                    "and operational workflow for that interaction."
+                )
+
+            return ProgressiveDecision(
+                action="diagnose",
+                reason=(
+                    "The AI audience and concrete support use case are "
+                    "understood; the conversation can move from discovery "
+                    "to a bounded AI-use-case diagnosis instead of asking "
+                    "a generic goal question."
+                ),
+                hypothesis=hypothesis,
+                confidence=0.8,
+                evidence_needed=[],
+                diagnosis=diagnosis,
+            )
+
+        # --------------------------------------------------------------
+        # Traffic-vs-conversion gate
+        # --------------------------------------------------------------
+
+        gate_decision = self._traffic_vs_conversion_gate(
+            state,
+            known_evidence,
+        )
+
         if gate_decision is not None:
             return gate_decision
 
         # Once the visitor has explained WHERE conversion breaks, the next
-        # useful discriminator is the current setup. Do not let generic
-        # goal/success questions outrank this evidence requirement.
+        # useful discriminator is the current setup.
         if (
             known_evidence.get("conversion_mechanism")
             and not known_evidence.get("current_state")
-            and self._is_website_acquisition_context(state, known_facts)
+            and self._is_website_acquisition_context(
+                state,
+                known_facts,
+            )
         ):
             return ProgressiveDecision(
                 action="ask",
@@ -332,37 +520,113 @@ class ProgressiveDecisionEngine:
         )
 
     # ------------------------------------------------------------------
+    # New-website-project detection
+    # ------------------------------------------------------------------
+
+    def _is_new_website_project(
+        self,
+        state: Any,
+        known_evidence: Dict[str, Any],
+    ) -> bool:
+        """
+        Return True when the active conversation is a greenfield website
+        project, not an existing-site problem.
+
+        Two sources are accepted:
+
+          1. Phase 1 problem state. In production `state` is the
+             ProblemState model, which has no transcript; when Phase 1 has
+             opened `website_project` as the active problem, that is
+             authoritative.
+          2. A transcript on `state.messages` (callers that pass one). A
+             positive match requires an explicit create/build/redesign/
+             first-website signal AND the absence of any existing-site
+             problem signal (traffic, conversion, "not working",
+             "outdated", etc.), which keeps "redesign our website because
+             it isn't converting" out of the new-project branch.
+        """
+        # If Phase 1 already recorded existing-site facts, this is not a
+        # greenfield project regardless of wording.
+        if (
+            known_evidence.get("traffic_vs_conversion")
+            or known_evidence.get("website_traffic")
+            or known_evidence.get("conversion")
+        ):
+            return False
+
+        active_problem = str(
+            getattr(state, "active_problem", "") or ""
+        ).lower()
+        if active_problem == "website_project":
+            return True
+
+        messages = getattr(state, "messages", None) or []
+        if not messages:
+            return False
+
+        transcript = " ".join(
+            str(m.get("content", ""))
+            for m in messages
+            if m.get("role") == "user"
+        ).lower()
+        if not transcript:
+            return False
+
+        has_project_signal = any(
+            marker in transcript
+            for marker in _NEW_WEBSITE_PROJECT_MARKERS
+        )
+        if not has_project_signal:
+            return False
+
+        has_existing_problem_signal = any(
+            marker in transcript
+            for marker in _EXISTING_WEBSITE_PROBLEM_MARKERS
+        )
+        return not has_existing_problem_signal
+
+    # ------------------------------------------------------------------
     # Traffic-vs-conversion gate
     # ------------------------------------------------------------------
 
     def _is_website_acquisition_context(
-        self, state: Any, known_facts: Dict[str, Any]
+        self,
+        state: Any,
+        known_facts: Dict[str, Any],
     ) -> bool:
-        """Deterministically detect a website acquisition/conversion problem.
-
-        Any known website_traffic/conversion fact is treated as decisive —
-        Phase 1 only populates those fields when it has recognized this
-        domain. Otherwise fall back to matching the active problem / problem
-        keys against a broad marker set so natural phrasing still triggers
-        the gate on the very first turn, before Phase 1 has necessarily
-        labeled anything.
         """
-        # Phase 4: active context has precedence over historical evidence.
-        # A conversation can contain both website and AI problems. Historical
-        # website facts must not cause the traffic gate to take ownership while
-        # the user is actively discussing AI.
-        active_problem = str(getattr(state, "active_problem", "") or "").lower()
+        Deterministically detect a website acquisition/conversion problem.
+
+        Active context has precedence over historical problems so an AI
+        conversation cannot be hijacked by old website evidence. A greenfield
+        `website_project` is never an acquisition/conversion problem, even
+        though its key contains the word "website".
+        """
+
+        active_problem = str(
+            getattr(state, "active_problem", "") or ""
+        ).lower()
+
+        if active_problem == "website_project":
+            return False
+
         if active_problem:
             return any(
                 marker in active_problem
                 for marker in _WEBSITE_ACQUISITION_MARKERS
             )
 
-        if known_facts.get("website_traffic") or known_facts.get("conversion"):
+        if (
+            known_facts.get("website_traffic")
+            or known_facts.get("conversion")
+        ):
             return True
 
         problems = getattr(state, "problems", {}) or {}
+
         for problem_key in problems:
+            if str(problem_key).lower() == "website_project":
+                continue
             if any(
                 marker in str(problem_key).lower()
                 for marker in _WEBSITE_ACQUISITION_MARKERS
@@ -372,17 +636,27 @@ class ProgressiveDecisionEngine:
         return False
 
     def _traffic_vs_conversion_gate(
-        self, state: Any, known_evidence: Dict[str, Any]
+        self,
+        state: Any,
+        known_evidence: Dict[str, Any],
     ) -> Optional[ProgressiveDecision]:
         known_facts = getattr(state, "known_facts", {}) or {}
 
-        if not self._is_website_acquisition_context(state, known_facts):
+        if not self._is_website_acquisition_context(
+            state,
+            known_facts,
+        ):
+            return None
+
+        # A greenfield website project never enters this gate: the visitor
+        # has no live site, so "traffic vs conversion" is not a meaningful
+        # discriminator. `evaluate` already handles this case earlier; the
+        # check here is a belt-and-braces guard for callers that invoke the
+        # gate directly.
+        if self._is_new_website_project(state, known_evidence):
             return None
 
         if known_evidence.get("traffic_vs_conversion"):
-            # Already resolved (by _ingest_state_evidence, from whatever
-            # combination of website_traffic/conversion facts is known) —
-            # let normal scoring/selection pick the next discriminator.
             return None
 
         return ProgressiveDecision(
@@ -406,20 +680,6 @@ class ProgressiveDecisionEngine:
     def _ingest_state_evidence(self, state: Any) -> None:
         """
         Map Phase 1 facts into the vocabulary used by Phase 2.
-
-        Phase 1 deliberately uses simple business-facing facts such as:
-
-            website_traffic = sufficient / insufficient
-            conversion = low / healthy
-
-        Phase 2 hypotheses operate on diagnostic evidence such as:
-
-            traffic_level
-            conversion_status
-            conversion_mechanism
-            traffic_vs_conversion
-
-        This bridge keeps the two layers decoupled.
         """
 
         known_facts = getattr(state, "known_facts", {}) or {}
@@ -432,7 +692,7 @@ class ProgressiveDecisionEngine:
                     source="problem_state",
                 )
 
-        # Website traffic ---------------------------------------------
+        # Website traffic
 
         website_traffic = known_facts.get("website_traffic")
 
@@ -450,19 +710,7 @@ class ProgressiveDecisionEngine:
                 source="problem_state",
             )
 
-        # Conversion status ----------------------------------------------
-        #
-        # NOTE: this used to be written to the "conversion_mechanism" key.
-        # That was a bug — conversion_mechanism is a distinct, more specific
-        # discriminator (WHERE in the funnel the journey breaks down: info,
-        # trust, or next-step), and "few contacts" / "strong conversion" is
-        # not a valid answer to it. Conflating the two made conversion_
-        # mechanism look partially answered before the visitor had said
-        # anything about where the breakdown actually happens, which then
-        # skewed which discriminator the selector treated as already known.
-        # It is now written to its own "conversion_status" key instead, and
-        # conversion_mechanism is left genuinely unresolved until the
-        # visitor actually describes the breakdown point.
+        # Conversion status
 
         conversion = known_facts.get("conversion")
 
@@ -480,14 +728,12 @@ class ProgressiveDecisionEngine:
                 source="problem_state",
             )
 
-        # Conversion mechanism -------------------------------------------
-        #
-        # This is intentionally separate from conversion_status. "Few
-        # contacts" tells us conversion is poor; an answer such as "there
-        # isn't a clear call to action" tells us WHERE the journey breaks.
-        # That second fact is what allows Phase 2 to advance to current_state
-        # instead of skipping ahead to a generic goal question.
-        conversion_mechanism = known_facts.get("conversion_mechanism")
+        # Conversion mechanism
+
+        conversion_mechanism = known_facts.get(
+            "conversion_mechanism"
+        )
+
         if conversion_mechanism:
             self.evidence_tracker.add(
                 key="conversion_mechanism",
@@ -495,15 +741,16 @@ class ProgressiveDecisionEngine:
                 source="problem_state",
             )
         else:
-            # Phase 1 may preserve the visitor's natural-language answer
-            # under a different fact key. Detect only strong, explicit
-            # conversion-breakdown language, never generic words like
-            # "lead", "customer", or "website".
             for fact_key, fact_value in known_facts.items():
                 if not fact_value:
                     continue
+
                 normalized = str(fact_value).lower()
-                if any(marker in normalized for marker in _CONVERSION_MECHANISM_MARKERS):
+
+                if any(
+                    marker in normalized
+                    for marker in _CONVERSION_MECHANISM_MARKERS
+                ):
                     self.evidence_tracker.add(
                         key="conversion_mechanism",
                         value=str(fact_value),
@@ -511,30 +758,26 @@ class ProgressiveDecisionEngine:
                     )
                     break
 
-        # Traffic-vs-conversion -----------------------------------------
-        #
-        # This discriminator is resolved only by strong evidence:
-        #
-        #   website_traffic == "sufficient" + low conversion -> "conversion"
-        #   website_traffic == "sufficient" + healthy conversion -> "resolved"
-        #   conversion == "low" with no traffic classification -> "conversion"
-        #
-        # Do NOT infer "traffic" from Phase 1's ambiguous "insufficient"
-        # classification. "Not enough customers online" can describe either
-        # insufficient traffic or poor conversion.
+        # Traffic-vs-conversion
 
         traffic_vs_conversion = None
 
-        # Do not infer the traffic-vs-conversion discriminator from an ambiguous
-        # "insufficient traffic" fact. Phase 1 may classify "not enough customers
-        # online" as insufficient website traffic, but that wording can still
-        # describe a conversion problem. Only explicit/strong evidence should
-        # resolve this gate.
-        if website_traffic == "sufficient" and conversion == "low":
+        if (
+            website_traffic == "sufficient"
+            and conversion == "low"
+        ):
             traffic_vs_conversion = "conversion"
-        elif website_traffic == "sufficient" and conversion == "healthy":
+
+        elif (
+            website_traffic == "sufficient"
+            and conversion == "healthy"
+        ):
             traffic_vs_conversion = "resolved"
-        elif conversion == "low" and not website_traffic:
+
+        elif (
+            conversion == "low"
+            and not website_traffic
+        ):
             traffic_vs_conversion = "conversion"
 
         if traffic_vs_conversion:
@@ -544,7 +787,7 @@ class ProgressiveDecisionEngine:
                 source="problem_state",
             )
 
-        # AI audience --------------------------------------------------
+        # AI audience
 
         if known_facts.get("ai_audience"):
             self.evidence_tracker.add(
@@ -553,7 +796,7 @@ class ProgressiveDecisionEngine:
                 source="problem_state",
             )
 
-        # AI process ---------------------------------------------------
+        # AI process
 
         if known_facts.get("ai_process"):
             self.evidence_tracker.add(
@@ -575,7 +818,6 @@ class ProgressiveDecisionEngine:
             if value not in (None, "", [], {}):
                 evidence[key] = value
 
-        # Include normalized Phase 2 evidence.
         for key, record in self.evidence_tracker._evidence.items():
             if record.value not in (None, "", [], {}):
                 evidence[key] = record.value
@@ -586,21 +828,30 @@ class ProgressiveDecisionEngine:
     # Hypothesis scoring
     # ------------------------------------------------------------------
 
-    def _score_hypotheses(self, state: Any = None) -> List[Any]:
+    def _score_hypotheses(
+        self,
+        state: Any = None,
+    ) -> List[Any]:
         """
         Score hypotheses for the active problem only.
 
-        Phase 4 rule: historical problems remain in the registry, but they do
-        not participate in the current turn's hypothesis competition. This is
-        what prevents a stored AI problem from hijacking a website thread, or
-        vice versa.
+        Historical problems remain in the registry but do not participate
+        in the current turn's hypothesis competition.
         """
+
         hypotheses = []
         scoped_to_active_problem = False
 
         if state is not None:
-            active_problem = getattr(state, "active_problem", None)
-            normalized = str(active_problem or "").lower()
+            active_problem = getattr(
+                state,
+                "active_problem",
+                None,
+            )
+
+            normalized = str(
+                active_problem or ""
+            ).lower()
 
             if normalized:
                 scoped_to_active_problem = True
@@ -611,46 +862,78 @@ class ProgressiveDecisionEngine:
                     or "conversion" in normalized
                     or "website" in normalized
                 ):
-                    relevant_groups.update({"website_traffic", "website"})
+                    relevant_groups.update(
+                        {
+                            "website_traffic",
+                            "website",
+                        }
+                    )
 
                 if "ai" in normalized:
                     relevant_groups.add("ai")
 
-                # If this is a known problem domain but has no Phase 2
-                # hypothesis group, return no unrelated hypotheses instead of
-                # falling back to every domain.
                 if relevant_groups:
                     for group in sorted(relevant_groups):
-                        hypotheses.extend(self.solver.HYPOTHESES.get(group, ()))
-                    return self.evidence_tracker.score_hypotheses(hypotheses)
+                        hypotheses.extend(
+                            self.solver.HYPOTHESES.get(
+                                group,
+                                (),
+                            )
+                        )
+
+                    return self.evidence_tracker.score_hypotheses(
+                        hypotheses
+                    )
 
                 return []
 
-            # Legacy/unscoped state: preserve Phase 2 behavior.
-            problems = getattr(state, "problems", {}) or {}
+            problems = getattr(
+                state,
+                "problems",
+                {},
+            ) or {}
+
             relevant_groups = set()
 
             for problem_key in problems:
-                normalized_key = str(problem_key).lower()
+                normalized_key = str(
+                    problem_key
+                ).lower()
+
                 if (
                     "traffic" in normalized_key
                     or "conversion" in normalized_key
                     or "website" in normalized_key
                 ):
-                    relevant_groups.update({"website_traffic", "website"})
+                    relevant_groups.update(
+                        {
+                            "website_traffic",
+                            "website",
+                        }
+                    )
+
                 if "ai" in normalized_key:
                     relevant_groups.add("ai")
 
             if relevant_groups:
                 for group in sorted(relevant_groups):
-                    hypotheses.extend(self.solver.HYPOTHESES.get(group, ()))
+                    hypotheses.extend(
+                        self.solver.HYPOTHESES.get(
+                            group,
+                            (),
+                        )
+                    )
 
-        # Completely unscoped states retain the original broad fallback.
-        if not hypotheses and not scoped_to_active_problem:
+        if (
+            not hypotheses
+            and not scoped_to_active_problem
+        ):
             for group in self.solver.HYPOTHESES.values():
                 hypotheses.extend(group)
 
-        return self.evidence_tracker.score_hypotheses(hypotheses)
+        return self.evidence_tracker.score_hypotheses(
+            hypotheses
+        )
 
     # ------------------------------------------------------------------
     # Required evidence

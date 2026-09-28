@@ -71,6 +71,118 @@ Problem.model_rebuild()
 ProblemState.model_rebuild()
 
 
+# ---------------------------------------------------------------------------
+# New-website-project vs existing-website-problem disambiguation
+# ---------------------------------------------------------------------------
+#
+# "I need a website" describes a site that does not exist yet. It opens the
+# `website_project` problem, NOT the generic `website` problem, so downstream
+# layers (progressive_decision_engine, chat_orchestrator) never treat it as a
+# live-site acquisition/conversion problem. These lists mirror the equivalent
+# constants in progressive_decision_engine.py. A message is a greenfield
+# project only if it has a create/build/redesign signal AND no existing-site
+# problem signal ("redesign our website because it isn't converting" is an
+# existing-site problem).
+
+_NEW_WEBSITE_PROJECT_MARKERS = (
+    "want to make a website",
+    "want to create a website",
+    "want to build a website",
+    "want a website",
+    "need a website",
+    "need to make a website",
+    "need to create a website",
+    "need to build a website",
+    "looking to build a website",
+    "looking for a website",
+    "looking for someone to build",
+    "build a website",
+    "build our website",
+    "build my website",
+    "make a website",
+    "make our website",
+    "make my website",
+    "create a website",
+    "create our website",
+    "create my website",
+    "design a website",
+    "design our website",
+    "design my website",
+    "new website",
+    "brand new website",
+    "redesign our website",
+    "redesign my website",
+    "redesign the website",
+    "rebuild our website",
+    "rebuild my website",
+    "rebuild the website",
+    "we don't have a website",
+    "we do not have a website",
+    "don't have a website",
+    "do not have a website",
+    "no website yet",
+    "first website",
+    "completely new website",
+)
+
+_EXISTING_WEBSITE_PROBLEM_MARKERS = (
+    "traffic",
+    "visitors",
+    "not converting",
+    "isn't converting",
+    "is not converting",
+    "no leads",
+    "not enough leads",
+    "nobody contacts",
+    "no one contacts",
+    "few people contact",
+    "not many people contact",
+    "nobody calls",
+    "no one calls",
+    "not getting enquiries",
+    "not getting inquiries",
+    "not getting customers",
+    "losing customers",
+    "losing leads",
+    "losing sales",
+    "outdated",
+    "slow",
+    "broken",
+    "isn't working",
+    "is not working",
+    "doesn't work",
+    "does not work",
+    "contact form",
+    "conversion",
+    "converting",
+    "click through",
+    "click-through",
+    "ctr",
+    "bounce",
+    "drop off",
+    "drop-off",
+    "bounces",
+    "we already have a website",
+    "we have a website",
+    "existing website",
+    "current website",
+    "our current site",
+    "our existing site",
+)
+
+
+def _marker_regex(markers) -> "re.Pattern[str]":
+    """Word-boundary alternation, so short markers like "ctr" cannot match
+    inside unrelated words (e.g. "electrician")."""
+    return re.compile(
+        r"\b(?:" + "|".join(re.escape(m) for m in markers) + r")\b"
+    )
+
+
+_NEW_WEBSITE_PROJECT_RE = _marker_regex(_NEW_WEBSITE_PROJECT_MARKERS)
+_EXISTING_WEBSITE_PROBLEM_RE = _marker_regex(_EXISTING_WEBSITE_PROBLEM_MARKERS)
+
+
 class ProblemStateEngine:
     """
     Small deterministic reasoning layer.
@@ -126,6 +238,7 @@ class ProblemStateEngine:
         "website_traffic": "Website traffic / acquisition",
         "conversion": "Website conversion / contact generation",
         "website": "Website condition / experience",
+        "website_project": "New website project",
         "social_media": "Social media / digital presence",
         "ai": "AI / automation opportunity",
     }
@@ -183,7 +296,11 @@ class ProblemStateEngine:
         "conversion": ("conversion", "website"),
         "traffic_vs_conversion": ("website_traffic", "conversion", "website"),
         "conversion_mechanism": ("conversion", "website"),
-        "website_condition": ("website",),
+        "website_condition": ("website", "website_project"),
+        # A website project remembers its own identifying fact so downstream
+        # layers can check known_facts["website_project"] as a fallback even
+        # if the active problem has been temporarily overshadowed.
+        "website_project": ("website_project",),
         "social_media": ("social_media",),
         "ai_interest": ("ai",),
         "ai_audience": ("ai",),
@@ -271,6 +388,18 @@ class ProblemStateEngine:
 
             if hypothesis:
                 problem.hypothesis = hypothesis
+
+        # Greenfield website project ("I need a website"). A site that does not
+        # exist yet is a project to scope, not an acquisition/conversion problem.
+        # The global fact is recorded alongside the problem so the control plane
+        # can check either active_problem or known_facts["website_project"].
+        if "website_project" in detected_problem_keys:
+            add_problem(
+                "website_project",
+                self.PROBLEM_LABELS["website_project"],
+                confidence=0.9,
+            )
+            add_fact("website_project", True)
 
         # Website / acquisition signals.
         if re.search(
@@ -538,6 +667,19 @@ class ProblemStateEngine:
         self._derive(ps)
         return ps
 
+    @staticmethod
+    def _is_new_website_project_message(text: str) -> bool:
+        """True when one message commissions a website that does not exist yet.
+
+        Requires an explicit create/build/redesign/first-website signal AND no
+        existing-site problem signal in the same message.
+        """
+        lower = " ".join((text or "").lower().replace("\u2019", "'").split())
+        return bool(
+            _NEW_WEBSITE_PROJECT_RE.search(lower)
+            and not _EXISTING_WEBSITE_PROBLEM_RE.search(lower)
+        )
+
     def _detect_problem_keys(self, text: str) -> List[str]:
         """Return problem domains explicitly represented in one user message.
 
@@ -586,14 +728,35 @@ class ProblemStateEngine:
             if key not in seen:
                 seen.add(key)
                 result.append(key)
+
+        # A greenfield website request opens `website_project` instead of the
+        # generic `website` problem, which downstream layers read as a live site.
+        if "website" in result and self._is_new_website_project_message(text):
+            result = [
+                "website_project" if key == "website" else key
+                for key in result
+            ]
         return result
 
-    def _explicit_context_switch(self, text: str) -> Optional[str]:
+    def _explicit_context_switch(
+        self,
+        text: str,
+        ps: Optional[ProblemState] = None,
+    ) -> Optional[str]:
         """Detect an explicit return/switch request to a known problem domain."""
         lower = " ".join((text or "").lower().split())
         for key, markers in self.CONTEXT_SWITCH_MARKERS.items():
             if any(marker in lower for marker in markers):
                 if key == "website":
+                    # A greenfield project has no live site to be "converting";
+                    # returning to "the website" means returning to the project.
+                    if (
+                        ps is not None
+                        and "website_project" in ps.problems
+                        and "conversion" not in ps.problems
+                        and "website" not in ps.problems
+                    ):
+                        return "website_project"
                     # Prefer the most specific existing website problem when
                     # returning to it. Conversion is the natural continuation
                     # when a conversion problem already exists.
@@ -676,7 +839,7 @@ class ProblemStateEngine:
         # Generic goals/constraints belong to the context explicitly active
         # on this turn. They are not copied into every problem.
         generic_target = (
-            self._explicit_context_switch(text)
+            self._explicit_context_switch(text, ps)
             or (detected_problem_keys[-1] if detected_problem_keys else ps.active_problem)
         )
         if generic_target:
@@ -698,13 +861,17 @@ class ProblemStateEngine:
         detected_problem_keys: List[str],
         previous_active: Optional[str],
     ) -> None:
-        explicit = self._explicit_context_switch(text)
+        explicit = self._explicit_context_switch(text, ps)
 
         if explicit:
             # If the user explicitly returns to a website, prefer conversion
-            # when it exists, otherwise fall back to website.
+            # when it exists, otherwise fall back to website, then to a
+            # greenfield website project.
             if explicit == "conversion" and "conversion" not in ps.problems:
-                explicit = "website" if "website" in ps.problems else explicit
+                if "website" in ps.problems:
+                    explicit = "website"
+                elif "website_project" in ps.problems:
+                    explicit = "website_project"
             if explicit in ps.problems:
                 ps.active_problem = explicit
                 if explicit not in ps.problem_history:
@@ -726,6 +893,23 @@ class ProblemStateEngine:
 
         if detected_problem_keys:
             new_active = detected_problem_keys[-1]
+
+            # A greenfield website project stays the active context when the
+            # visitor only adds a condition statement about their starting
+            # situation ("we already have a website but it's quite outdated").
+            # That condition describes why the project exists; it is not a
+            # pivot to a live-site problem. Only a substantive conversion or
+            # traffic problem in the same message switches the context.
+            if (
+                previous_active == "website_project"
+                and new_active == "website"
+                and "conversion" not in detected_problem_keys
+                and "website_traffic" not in detected_problem_keys
+            ):
+                if not ps.problem_history or ps.problem_history[-1] != "website_project":
+                    ps.problem_history.append("website_project")
+                return
+
             if new_active in ps.problems:
                 ps.active_problem = new_active
                 if not ps.problem_history or ps.problem_history[-1] != new_active:
@@ -896,6 +1080,15 @@ class ProblemStateEngine:
                 if not facts.get("current_state"):
                     unknowns.append("current_state")
 
+            if key == "website_project":
+                # A greenfield project has its own discovery sequence:
+                # goal, then current setup. It never has a traffic_vs_conversion
+                # discriminator.
+                if not facts.get("goal") and not problem.goals:
+                    unknowns.append("goal")
+                if not facts.get("current_state"):
+                    unknowns.append("current_state")
+
             if key == "ai":
                 if not facts.get("ai_audience"):
                     unknowns.append("ai_audience")
@@ -915,6 +1108,8 @@ class ProblemStateEngine:
                     "goal",
                     "success_criteria",
                 }
+            elif key == "website_project":
+                relevant_questions = {"goal", "current_state"}
             elif key == "ai":
                 relevant_questions = {"ai_audience", "ai_process"}
             else:
@@ -956,6 +1151,25 @@ class ProblemStateEngine:
         # volume or conversion. The first question must therefore remain the
         # traffic-vs-conversion discriminator, before any generic current-state
         # question can take over.
+        #
+        # A greenfield website project is EXEMPT: the visitor has no live site,
+        # so the traffic-vs-conversion discriminator does not apply.
+        if ps.active_problem == "website_project":
+            facts = active.facts if active is not None else {}
+            if "goal" in (active.unknowns if active else ps.unknowns):
+                question = self.QUESTION_CATALOG["goal"]
+                ps.last_question = question
+                if "goal" not in ps.questions_asked:
+                    ps.questions_asked.append("goal")
+                return question
+            if "current_state" in (active.unknowns if active else ps.unknowns):
+                question = self.QUESTION_CATALOG["current_state"]
+                ps.last_question = question
+                if "current_state" not in ps.questions_asked:
+                    ps.questions_asked.append("current_state")
+                return question
+            return None
+
         facts = active.facts if active is not None else ps.known_facts
 
         # The raw acquisition signal is global evidence as well as problem-local

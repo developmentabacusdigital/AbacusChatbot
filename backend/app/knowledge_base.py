@@ -458,18 +458,124 @@ def get_service_url(service_name: str) -> Optional[str]:
 
 def linkify_services(text: str) -> str:
     """
-    Turn the first mention of each known service name in `text` into a markdown link to
-    its real page on the site. A name already sitting inside `[...]` (i.e. already
-    linked, or quoted as anchor text) is left alone, so running this on text that's
-    partly pre-linked — or re-running it — never double-wraps anything.
+    Link official Abacus service names and their common conversational aliases.
+
+    The LLM does not have to use the exact internal catalog name. For example:
+      "Web Design" -> Web Design & Development
+      "Lead Generation" -> Lead Generation & Performance Marketing
+      "Social Media" -> Social Media Marketing & Management
+
+    Only the first occurrence of each service is linked.
+    Existing markdown links are preserved.
+    Markdown emphasis around a service name (**Web Design**, _Web Design_) is
+    tolerated: the link is placed inside the emphasis markers so the rendered
+    result keeps its bold/italic styling.
     """
     if not text:
         return text
-    for name, url in SERVICE_URLS.items():
-        pattern = re.compile(r"(?<!\[)\b" + re.escape(name) + r"\b(?!\])")
-        text = pattern.sub(f"[{name}]({url})", text, count=1)
-    return text
 
+    service_aliases = {
+        "Web Design & Development": [
+            "Web Design & Development",
+            "Web Design",
+            "Website Design",
+            "Web Development",
+            "Website Development",
+        ],
+        "AI & Automation": [
+            "AI & Automation",
+            "AI Automation",
+            "AI & AI Automation",
+        ],
+        "Engineering Services": [
+            "Engineering Services",
+            "Engineering Solutions",
+        ],
+        "Cybersecurity": [
+            "Cybersecurity",
+            "Cyber Security",
+        ],
+        "Lead Generation & Performance Marketing": [
+            "Lead Generation & Performance Marketing",
+            "Lead Generation",
+            "Performance Marketing",
+        ],
+        "Social Media Marketing & Management": [
+            "Social Media Marketing & Management",
+            "Social Media Marketing",
+            "Social Media Management",
+            "Social Media",
+        ],
+        "Brand Identity": [
+            "Brand Identity",
+            "Branding",
+        ],
+    }
+
+    # Longest aliases first prevents a shorter alias from consuming text
+    # before the canonical phrase can be matched.
+    replacements = []
+
+    for canonical, aliases in service_aliases.items():
+        url = SERVICE_URLS.get(canonical)
+        if not url:
+            continue
+
+        for alias in sorted(set(aliases), key=len, reverse=True):
+            replacements.append((alias, canonical, url))
+
+    # Longest first globally.
+    replacements.sort(key=lambda item: len(item[0]), reverse=True)
+
+    # Protect existing markdown links so we never double-link them.
+    protected = []
+
+    def protect(match):
+        protected.append(match.group(0))
+        return f"__ABACUS_LINK_{len(protected) - 1}__"
+
+    text = re.sub(
+        r"\[[^\]]+\]\(https?://[^)\s]+\)",
+        protect,
+        text,
+    )
+
+    # Boundary class tolerates markdown emphasis (* _ ~ `) around a service
+    # name so **Web Design & Development** and _Cybersecurity_ are linkable.
+    # The lookbehind/lookahead still reject word-internal matches ("WebDesigner").
+    _EMPHASIS = r"*_~`"
+    for alias, canonical, url in replacements:
+        pattern = re.compile(
+            r"(?<![\w\]" + _EMPHASIS + r"])"
+            + re.escape(alias)
+            + r"(?![\w\[" + _EMPHASIS + r"])",
+            flags=re.IGNORECASE,
+        )
+
+        # If the match sits directly inside a **...** / _..._ pair, wrap the
+        # link inside the emphasis so markdown still renders bold/italic.
+        def _replace(match, _alias=alias, _url=url):
+            start, end = match.span()
+            before = text[max(0, start - 2):start]
+            after = text[end:end + 2]
+            if before.endswith("**") and after.startswith("**"):
+                return f"**[{_alias}]({_url})**"
+            if before.endswith("__") and after.startswith("__"):
+                return f"__[{_alias}]({_url})__"
+            if before[-1:] in "*_" and after[:1] == before[-1:]:
+                return f"{before[-1:]}[{_alias}]({_url}){after[:1]}"
+            return f"[{_alias}]({_url})"
+
+        text = pattern.sub(_replace, text, count=1)
+
+    # Restore existing links.
+    for index, original in enumerate(protected):
+        text = text.replace(
+            f"__ABACUS_LINK_{index}__",
+            original,
+        )
+
+    return text
 
 def build_client_chunks(client, projects) -> List[Dict[str, Any]]:
     """

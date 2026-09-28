@@ -23,6 +23,11 @@ AI-FIRST PRINCIPLE:
 - The LLM owns the conversation. Its reply stands unless it genuinely missed the
   target, in which case the deterministic fallback is used. This prevents arbitrary
   replies on a context change: a good LLM reply on a new topic survives.
+
+MEMORY CONTRACT:
+- Name, company, business type, and email are captured once and persisted.
+- Every later turn's prompt includes them, so the LLM never re-asks and can use
+  the visitor's name naturally.
 """
 
 import logging
@@ -61,6 +66,11 @@ INTAKE_TRIGGER_PHRASES = (
     "our website", "my website", "rebuild", "redesign", "automate", "project",
     "quote", "proposal", "scope", "help us", "help me with",
 )
+
+# Identity fields that, once captured, are stored for the rest of the session
+# and injected into every later prompt. This is what stops the LLM re-asking
+# for a name or company it has already been given.
+_IDENTITY_FIELDS = ("name", "company", "business_type", "email")
 
 # ---------------------------------------------------------------------------
 # Deterministic target fallbacks — every string is written in our voice.
@@ -118,6 +128,23 @@ def looks_like_project_request(message: str) -> bool:
     return any(phrase in lowered for phrase in INTAKE_TRIGGER_PHRASES)
 
 
+def _is_bare_email(message: str) -> bool:
+    """A message that is only an email address carries no project signal.
+
+    Detecting it here (rather than in the LLM prompt) means the intake agent
+    never sees it as evidence, so the deterministic engine cannot misclassify
+    a session as AI, conversion, or anything else from an email string alone.
+    """
+    text = (message or "").strip()
+    if not text or "@" not in text:
+        return False
+    parts = text.split()
+    if len(parts) > 3:
+        return False
+    local, _, domain = text.partition("@")
+    return bool(local) and "." in domain and not any(c.isspace() for c in text)
+
+
 class IntakeAgent:
     """Structured discovery agent for inbound project requests."""
 
@@ -169,6 +196,19 @@ class IntakeAgent:
 
         return None
 
+    def _identity_line(self, state: ConversationState) -> str:
+        """Format the visitor identity fields for injection into the prompt."""
+        bits: List[str] = []
+        for key, label in (
+            ("name", "Name"),
+            ("company", "Company"),
+            ("business_type", "Business type"),
+        ):
+            value = (state.intake_data.get(key) or "").strip() if state.intake_data else ""
+            if value:
+                bits.append(f"{label}: {value}")
+        return "; ".join(bits) if bits else ""
+
     def _discovery_guidance(
         self,
         state: ConversationState,
@@ -183,6 +223,9 @@ class IntakeAgent:
         a topic change, an unrelated question, or a fresh problem must be
         answered in the visitor's own terms first. That authorisation is what
         prevents an arbitrary reply on a context change.
+
+        It also injects the visitor's identity (name, company, business type)
+        when known, and reminds the model never to re-ask for those.
         """
         problem_state = self._problem_state(state, user_message)
         target = self.problem_state_engine.next_question(problem_state)
@@ -195,6 +238,17 @@ class IntakeAgent:
             f"- Diagnosis: {problem_state.diagnosis or 'not established'}",
             f"- Next high-value target: {target or 'no specific target'}",
         ]
+
+        # Identity memory — once a name, company, or business type is known,
+        # the model must not ask for it again, and it may use the name.
+        identity_line = self._identity_line(state)
+        if identity_line:
+            lines.append(f"- Visitor identity (already known): {identity_line}")
+            lines.append(
+                "- Do NOT ask the visitor for their name, company, or business "
+                "type again — they are already recorded above. If it feels "
+                "natural, address the visitor by name."
+            )
 
         # A greenfield project has its own target vocabulary. Spell it out so
         # the LLM doesn't fall back to the generic acquisition/conversion phrasing.
@@ -215,6 +269,18 @@ class IntakeAgent:
                 "Your judgement about what the visitor needs right now takes "
                 "precedence over the target when the two conflict."
             )
+
+        # Budget handling: record the band, do not editorialise, do not invent
+        # a price floor or ceiling for our work.
+        lines.append(
+            "- Budget rule: when the visitor gives a budget figure, acknowledge "
+            "it, record the band it falls into, and move on. Do NOT call it "
+            "'modest', 'low', 'tight', or 'high'. Do NOT compare it to what our "
+            "projects 'typically' cost — you do not know our pricing. Never "
+            "invent a price floor, ceiling, or range. If they ask whether their "
+            "budget is enough, say that only our team can assess that after a "
+            "discovery call."
+        )
 
         return "\n".join(lines)
 
@@ -242,6 +308,52 @@ class IntakeAgent:
 
         Returns {"response", "extracted", "discovery_complete", "model_used", "cost"}.
         """
+        # ------------------------------------------------------------------
+        # BARE EMAIL GUARD.
+        #
+        # A message that is only an email address carries no project signal.
+        # If we let it through, the deterministic engine misclassifies the
+        # session (usually into the AI fallback domain) and the next question
+        # is an AI question — the exact bug we saw across multiple sessions.
+        #
+        # Short-circuit here: acknowledge, do not advance discovery, and
+        # re-anchor to whatever the active problem was.
+        # ------------------------------------------------------------------
+        if _is_bare_email(user_message):
+            active = state.problem_state or {}
+            active_problem = str(active.get("active_problem") or "").lower()
+            if active_problem == "website_project":
+                anchor = (
+                    "Thanks — I've saved that. Back to where we were: do you "
+                    "already have a website you're replacing, or would this "
+                    "be your first one?"
+                )
+            elif "website" in active_problem or "conversion" in active_problem:
+                anchor = (
+                    "Thanks — I've saved that. Back to where we were: when "
+                    "people visit your site, where does the journey usually "
+                    "break down?"
+                )
+            elif "ai" in active_problem:
+                anchor = (
+                    "Thanks — I've saved that. Back to where we were: would "
+                    "you want the AI mainly to interact with customers, or "
+                    "mainly help your internal team?"
+                )
+            else:
+                anchor = (
+                    "Thanks — I've saved that. Could you tell me a bit more "
+                    "about the project you have in mind?"
+                )
+            return {
+                "response": anchor,
+                "extracted": {},
+                "discovery_complete": False,
+                "suggestions": [],
+                "model_used": "email_short_circuit",
+                "cost": 0.0,
+            }
+
         problem_state = self._problem_state(state, user_message)
 
         context = await rag_engine.retrieve_context(user_message, top_k=4)
@@ -270,7 +382,8 @@ class IntakeAgent:
             "information already present. If the visitor has stated multiple "
             "problems, reason from the active problem and ask the missing "
             "discriminator that most reduces uncertainty. Do not ask for email "
-            "merely because discovery has started."
+            "merely because discovery has started. If the visitor has given "
+            "their name or company, do not ask for it again."
         )
 
         messages: List[Dict[str, str]] = [{"role": "system", "content": prompt}]
@@ -307,6 +420,17 @@ class IntakeAgent:
             if v not in (None, "", "null", "None")
         })
         state.intake_data.update(extracted)
+
+        # Persist any newly captured identity field (name, company, business
+        # type, email) into qualification_data as well, so the lead record and
+        # every later prompt see it. This is what makes names stick.
+        identity_updates = {
+            k: state.intake_data.get(k)
+            for k in _IDENTITY_FIELDS
+            if state.intake_data.get(k)
+        }
+        if identity_updates and hasattr(state, "qualification_data"):
+            state.qualification_data.update(identity_updates)
 
         # Rebuild after extraction so completion reflects the newest facts.
         updated_problem_state = self._problem_state(state)
