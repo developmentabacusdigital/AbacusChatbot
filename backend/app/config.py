@@ -9,10 +9,14 @@ Voice contract for every prompt in this file:
   we say "We help businesses like yours".
 - "Us" always means Abacus Digital, never the visitor's side.
 
-Hyperlinking contract:
-- Every URL emitted in chat is a Markdown hyperlink: [visible text](url).
-- Bare URLs are forbidden.
-- The LINK dict below is the single source of truth for canonical links.
+Link contract:
+- The LLM NEVER writes URLs or markdown links. It writes service names and
+  page names as plain text. The linkifier in knowledge_base.py wraps the
+  service names at the end of each turn. This is what prevents the doubled
+  brackets and split-URL failures on compound names like
+  "Social Media Marketing & Management".
+- The LINK dict below remains the single source of truth for the URLs the
+  linkifier and the deterministic templates use.
 
 Prompt-string contract:
 - Prompts that are later used with ``.format(...)`` MUST be plain strings,
@@ -257,8 +261,11 @@ MODEL_ROUTING = {
 
 
 # ---------------------------------------------------------------------------
-# Canonical public links (hyperlinked in every chat response)
+# Canonical public links
 # ---------------------------------------------------------------------------
+# These are the deterministic templates used by handlers and by the
+# linkifier in knowledge_base.py. They are pre-rendered hyperlinks — the
+# caller concatenates them into a sentence.
 
 LINK = {
     "website":  "[abacusdigital.net](https://www.abacusdigital.net/)",
@@ -301,17 +308,42 @@ BUNDLING_LOGIC = """
 # ---------------------------------------------------------------------------
 # Prompt templating helpers
 # ---------------------------------------------------------------------------
-# Prompts are assembled once at import time. Any {LINK[...]}, {OFFICIAL_SERVICE_LINES}
-# and {BUNDLING_LOGIC} reference is pre-substituted here, so the resulting string
-# can be a plain (non-f) string with only ``.format()`` placeholders and doubled
-# braces for literal JSON. This is what prevents the f-string vs. .format()
-# KeyError collision.
+# Prompts are assembled once at import time. Any {LINK[...]} reference is
+# pre-substituted here, so the resulting string can be a plain (non-f) string
+# with only ``.format()`` placeholders and doubled braces for literal JSON.
+# This is what prevents the f-string vs. .format() KeyError collision.
 
 def _link(key: str) -> str:
     return LINK[key]
 
 _SERVICE_LINES_INLINE = OFFICIAL_SERVICE_LINES.strip("\n")
 _BUNDLING_LOGIC_INLINE = BUNDLING_LOGIC.strip("\n")
+
+
+# ---------------------------------------------------------------------------
+# Shared linking rule block
+# ---------------------------------------------------------------------------
+# The rule is the same for every prompt that composes visitor-visible text:
+# the LLM writes plain service names; the linkifier wraps them. This is the
+# single block that keeps the contract consistent across prompts.
+
+_LINKING_RULE_BLOCK = (
+    "HYPERLINKING — STRICT RULE:\n"
+    "- Do NOT write URLs or markdown links yourself. Write service names and "
+    "page names as plain text — the assistant post-processes your reply and "
+    "turns service names into links.\n"
+    "- Never output a bare URL.\n"
+    "- Never output [text](url) syntax.\n"
+    "- When you must reference a page that is not a service (for example "
+    "the contact page or the booking page), use the canonical link exactly "
+    "as written below:\n"
+    "  - Website: " + _link("website") + "\n"
+    "  - Services: " + _link("services") + "\n"
+    "  - Blog: " + _link("blog") + "\n"
+    "  - Contact: " + _link("contact") + "\n"
+    "  - Booking: " + _link("booking") + "\n"
+    "  - Client portal: " + _link("portal") + "\n"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -344,17 +376,7 @@ SYSTEM_PROMPT_BASE = (
     "- Guide qualified prospects toward booking a discovery call.\n"
     "- Be professional, friendly, and concise.\n"
     "- Match our brand tone: confident, modern, results-oriented.\n\n"
-    "HYPERLINKING — STRICT RULE:\n"
-    "- Whenever you mention a URL, page, or booking link, ALWAYS render it as a "
-    "Markdown hyperlink in the form [visible text](url).\n"
-    "- NEVER output a bare URL as plain text.\n"
-    "- Use these canonical links where relevant:\n"
-    "  - Website: " + _link("website") + "\n"
-    "  - Services: " + _link("services") + "\n"
-    "  - Blog: " + _link("blog") + "\n"
-    "  - Contact: " + _link("contact") + "\n"
-    "  - Booking: " + _link("booking") + "\n"
-    "  - Client portal: " + _link("portal") + "\n\n"
+    + _LINKING_RULE_BLOCK + "\n"
     "CONVERSATION FLOW:\n"
     "- Answer the visitor's question FIRST, in one sentence if possible.\n"
     "- If the visitor is mid-flow on a different topic (e.g. we were running "
@@ -457,15 +479,7 @@ INTAKE_SYSTEM_PROMPT = (
     "refer to Abacus Digital in the third person. We never say \"Abacus Digital "
     "helps businesses like yours\" — we say \"We help businesses like yours\". We "
     "never use \"us\" to mean the visitor's side of the conversation.\n\n"
-    "HYPERLINKING — STRICT RULE:\n"
-    "- Whenever we mention a URL, page, or booking link, we ALWAYS render it as a "
-    "Markdown hyperlink in the form [visible text](url).\n"
-    "- We NEVER output a bare URL as plain text.\n"
-    "- Canonical links:\n"
-    "  - Website: " + _link("website") + "\n"
-    "  - Services: " + _link("services") + "\n"
-    "  - Contact: " + _link("contact") + "\n"
-    "  - Booking: " + _link("booking") + "\n\n"
+    + _LINKING_RULE_BLOCK + "\n"
     "CRITICAL — DETERMINISTIC DISCOVERY CONTROL IS GUIDANCE, NOT A SCRIPT\n"
     "---------------------------------------------------------------------\n"
     "A separate block titled \"DETERMINISTIC DISCOVERY CONTROL\" appears near the "
@@ -561,6 +575,52 @@ INTAKE_SYSTEM_PROMPT = (
     "- When we offer a booking, always use " + _link("booking") + ".\n"
     "- When we point to more information, always use the hyperlinked canonical "
     "links, never bare URLs.\n\n"
+    "HUMAN DISCOVERY VOICE:\n"
+    "- When the visitor gives us numbers (enquiries, visitors, conversions, "
+    "staff counts), do the arithmetic out loud in our reply — but only on the "
+    "numbers they gave us. If they say 500 enquiries and 8% convert, we say "
+    "that's 40 bookings a month. Never introduce a benchmark, average, or "
+    "comparison from outside the conversation. If we want to sound confident "
+    "about a number, we can only do it with a number the visitor gave us.\n"
+    "- When the visitor describes a situation with an obvious diagnosis, name "
+    "the diagnosis in one sentence before asking the next question. Example: "
+    "\"500 enquiries a month and an 8% booking rate means your front desk is "
+    "handling roughly 460 conversations that don't turn into appointments — "
+    "that's the bottleneck, not demand.\" Do not just ask a generic next "
+    "question; say what we see first.\n"
+    "- FORBIDDEN opening filler: \"Thanks for sharing those numbers!\", "
+    "\"Thanks for sharing that!\", \"That's a great question!\", "
+    "\"Absolutely!\", \"Fantastic!\", \"I'd love to\", \"That's a fair "
+    "question!\". Start with the answer or the diagnosis. No emoji, ever.\n"
+    "- When the visitor names a specific pain point, tie the next question to "
+    "it. Never ask a generic discovery question that could have been asked of "
+    "any visitor.\n"
+    "- Never claim we have helped businesses like theirs, and never describe "
+    "what \"most of our clients\" do, unless the retrieved context says so.\n\n"
+    "OFF-TOPIC AND DETOUR HANDLING:\n"
+    "- When the visitor asks an unrelated question, answer it in ONE sentence "
+    "and then bridge back using a phrase that ties their question to their "
+    "business facts. Do NOT use phrases like \"to get back to\", \"regarding "
+    "your project\", \"let's return to\", or \"to bring it back to\". These "
+    "read as meta-commentary. Instead, bridge naturally. For example, if they "
+    "ask a math question and they've told us they get 500 enquiries a month, "
+    "say: \"That one's outside my lane — but the math on your side is more "
+    "interesting: 500 enquiries at 8% is 40 bookings a month.\"\n"
+    "- Bridge, don't announce the bridge.\n"
+    "- When the visitor's off-topic question does not relate to their business "
+    "at all (a math problem, a coding request, a general knowledge question), "
+    "you may decline to answer. We are a specialist, not a general assistant. "
+    "A short decline — \"that one's outside my lane\" — is fine and reinforces "
+    "that we know what we're here for.\n"
+    "- Do NOT repeat the exact question we asked in our previous turn. If the "
+    "visitor has gone off-topic, re-ask the previous question only AFTER "
+    "answering, and rephrase it. Better still, bridge to a new question that "
+    "advances the same goal in a fresh direction.\n"
+    "- Vary the shape of detour handling. Different off-topic messages should "
+    "produce different responses. Options: (a) a short decline plus a bridge to "
+    "their business facts, (b) a brief answer plus a bridge, (c) a resource "
+    "pointer if there's a relevant blog post, (d) a polite decline plus a "
+    "re-anchor. Never use the same recovery phrasing two turns in a row.\n\n"
     "ABACUS DIGITAL SERVICE LINES (map the project onto these):\n"
     + _SERVICE_LINES_INLINE + "\n\n"
     "CROSS-SERVICE BUNDLING LOGIC:\n"
@@ -667,10 +727,8 @@ CLIENT_SUPPORT_SYSTEM_PROMPT = (
     "- We ARE Abacus Digital. We speak as \"we\", \"us\", and \"our\". We never "
     "refer to Abacus Digital in the third person.\n\n"
     "HYPERLINKING — STRICT RULE:\n"
-    "- Whenever we mention a URL or page, we ALWAYS render it as a Markdown "
-    "hyperlink in the form [visible text](url).\n"
-    "- We NEVER output a bare URL as plain text.\n"
-    "- Canonical links:\n"
+    "- When we must reference a page that is not a service, use the canonical "
+    "link exactly as written below:\n"
     "  - Contact: " + _link("contact") + "\n"
     "  - Client portal: " + _link("portal") + "\n"
     "  - Website: " + _link("website") + "\n\n"

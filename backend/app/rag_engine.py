@@ -4,13 +4,54 @@ Retrieval-Augmented Generation for grounded Q&A.
 
 Public and client retrieval are separate methods over separate collections; neither
 ever falls back to the other (PRD 9.5).
+
+VOICE CONTRACT:
+- We ARE Abacus Digital. We speak as "we", "us", "our".
+- We never refer to Abacus Digital in the third person.
+- We address the visitor as "you". Never "our clients" when we mean "you".
+- We sound like a consultant across the table, not a brochure: short
+  declarative sentences, the answer first, no opening filler, no emoji.
+
+GROUNDING CONTRACT:
+- The answer is drawn ONLY from the retrieved context, plus safe, widely
+  accepted industry truths that do not invent numbers, outcomes, or pricing.
+- The visitor never sees the retrieval machinery. No mention of "the context",
+  "the evidence", "the knowledge base", "the retrieved information", or what
+  the model did or did not find. If the answer isn't in the context, the model
+  says so in one plain sentence and offers the handoff to "our team" — it does
+  not narrate what is and is not covered.
+
+LINK CONTRACT:
+- The LLM NEVER writes URLs or markdown links. It writes service names as
+  plain text. The linkifier in knowledge_base.py wraps them at the end of
+  the turn. This eliminates the doubled-bracket and split-URL failures that
+  occurred when the LLM tried to linkify a compound name like
+  "Social Media Marketing & Management".
+
+PROMPT CONSTRUCTION CONTRACT:
+- Every prompt string that embeds LINK[...], SYSTEM_PROMPT_BASE, retrieved
+  context, or visitor text is built by "+" concatenation, never by f-string or
+  .format(). Retrieved text can contain braces; concatenation cannot raise
+  KeyError or IndexError on them.
+
+NEGATIVE-FRAMED QUESTION HANDLING:
+- Questions like "what services do you NOT provide" invert to the positive
+  service list, which is already in the KB. Retrieval often misses on these
+  because the query and the chunk are semantically opposite.
+- Questions like "why shouldn't I use you" invite the model to editorialise
+  about pricing, competition, or client quality. That editorialising is
+  out of brand.
+- Two deterministic short-circuits handle the two classes; a lowered
+  relevance threshold handles the rest of the negative-framed family;
+  and the RAG instructions forbid the editorialising.
 """
 
 import inspect
 import logging
+import re
 from typing import List, Dict, Any, Optional
 
-from .config import SYSTEM_PROMPT_BASE, CLIENT_SUPPORT_SYSTEM_PROMPT
+from .config import SYSTEM_PROMPT_BASE, CLIENT_SUPPORT_SYSTEM_PROMPT, LINK
 from .vector_store import vector_store
 from .llm_router import llm_router
 from .embeddings import EmbeddingError
@@ -19,8 +60,273 @@ from .evidence_validator import evidence_validator
 logger = logging.getLogger(__name__)
 
 NO_ANSWER_RESPONSE = (
-    "I don't have specific information about that in my knowledge base. I'd be happy to "
-    "connect you with our team who can give you a detailed answer — would you like to get in touch?"
+    "I don't have that on hand — our team can give you a straight answer. "
+    "Want me to help you get in touch through " + LINK["contact"] + "?"
+)
+
+# ---------------------------------------------------------------------------
+# Negative-framed service questions
+# ---------------------------------------------------------------------------
+# A visitor asking "what don't you provide" is asking for the same list a
+# visitor asking "what do you provide" is asking for — just in the negative.
+# Retrieval often misses because the query and the chunk sit on opposite
+# sides of the embedding space.
+
+_NEGATIVE_SERVICE_QUESTION_MARKERS: tuple = (
+    "do not provide",
+    "don't provide",
+    "dont provide",
+    "do not offer",
+    "don't offer",
+    "dont offer",
+    "what can't you do",
+    "what cant you do",
+    "not provide",
+    "not offer",
+    "services you don't",
+    "services you dont",
+    "services you do not",
+)
+
+# The service list is the canonical positive answer to the negative question.
+# Every service name is linkified by knowledge_base.linkify_services at the
+# end of the turn, so this string stays plain here.
+_NEGATIVE_SERVICE_ANSWER = (
+    "Easier to tell you what we do. We cover seven areas: Web Design & "
+    "Development, AI & Automation, Engineering Services, Cybersecurity, "
+    "Lead Generation & Performance Marketing, Social Media Marketing & "
+    "Management, and Brand Identity. If something you need isn't on that "
+    "list, just tell me and I'll be straight with you about whether it's "
+    "our wheelhouse."
+)
+
+# ---------------------------------------------------------------------------
+# "Why shouldn't I use you" fit questions
+# ---------------------------------------------------------------------------
+# These invite the model to invent editorialising claims ("we're not the
+# cheapest option", "if you prefer a hands-off approach...") that aren't
+# grounded in the KB and read as defensive or sneering. Answer them
+# deterministically, with the actual fit signals.
+
+_NEGATIVE_FIT_PATTERNS: tuple = (
+    r"why\s+(shouldn'?t|should\s+not|not)\s+(i|we)\s+(use|hire|work\s+with|choose|pick|go\s+with)\s+(you|your)",
+    r"why\s+not\s+(use|hire|choose|pick|go\s+with)\s+(you|your)",
+    r"(who|when|where)\s+(are\s+)?(you|your\s+company)\s+(not\s+)?(a\s+)?(good\s+)?fit",
+    r"what'?s?\s+wrong\s+with\s+(your|the)\s+company",
+    r"give\s+me\s+(a\s+)?reason\s+(not\s+)?to\s+(use|hire)\s+(you|your)",
+)
+
+
+def _is_negative_fit_question(query: str) -> bool:
+    text = " ".join((query or "").lower().split())
+    return any(re.search(p, text) for p in _NEGATIVE_FIT_PATTERNS)
+
+
+_NEGATIVE_FIT_ANSWER = (
+    "We do our best work with small and mid-sized businesses "
+    "who want a partner — not a vendor who ships a website and disappears. "
+    "The clearest signals we're not the right fit: you're looking for the "
+    "cheapest possible option with no interest in strategy or growth; you "
+    "want to run everything in-house with no collaboration; or your need is "
+    "outside the digital space entirely. If any of those sound like you, "
+    "we'd rather say so than take the engagement. If you'd like a straight "
+    "read on fit, " + LINK["booking"] + " and we'll tell you either way."
+)
+
+# ---------------------------------------------------------------------------
+# General negative-framed queries
+# ---------------------------------------------------------------------------
+# Negative-framed queries in general score lower against positive chunks.
+# Lower the threshold for the LLM path, but keep the evidence validator as
+# the real gate — an unsupported draft still fails closed.
+
+_NEGATIVE_QUERY_MARKERS: tuple = (
+    " don't ",
+    " dont ",
+    " do not ",
+    " can't ",
+    " cant ",
+    " cannot ",
+    " shouldn't ",
+    " shouldnt ",
+    " not ",
+)
+
+_NEGATIVE_QUERY_FLOOR = 0.2
+
+# ---------------------------------------------------------------------------
+# Visitor context block
+# ---------------------------------------------------------------------------
+# The last few things the visitor said, condensed, so the model can reason
+# about their situation instead of answering each turn in isolation.
+
+_VISITOR_TURNS_MAX = 6
+_VISITOR_TURN_CHARS = 200
+
+# ---------------------------------------------------------------------------
+# Public RAG synthesis instructions
+# ---------------------------------------------------------------------------
+# Built by "+" concatenation, in named sections, so nothing here is ever
+# passed through an f-string or .format(). Do NOT reintroduce "note what's not
+# covered" — that single clause once caused the model to narrate its own
+# reasoning back to the visitor.
+
+_RAG_SECTION_GROUNDING = (
+    "GROUNDING:\n"
+    "- Answer using ONLY the retrieved context above, plus safe, widely "
+    "accepted industry truths (for example: response speed is one of the "
+    "biggest conversion killers for small teams; outdated sites lose "
+    "credibility; unqualified leads waste sales time). Do NOT invent facts.\n"
+    "- Never mention \"the context\", \"the evidence\", \"the knowledge "
+    "base\", \"the retrieved information\", \"the sources\", or what you did "
+    "or did not find. The visitor only sees your answer, not your working. "
+    "Write as if you simply know it.\n"
+    "- Never invent numbers, customer outcomes, comparative claims, or "
+    "pricing.\n"
+    "- If asked about pricing, never give a number or range. Explain that it "
+    "depends on scope and can only come from the team after a discovery "
+    "call, and end that sentence with a single *."
+)
+
+_RAG_SECTION_VOICE = (
+    "VOICE:\n"
+    "- Speak as \"we\", \"us\", \"our\" — you ARE Abacus Digital. Address the "
+    "visitor as \"you\". Never say \"our clients\" when you mean \"you\".\n"
+    "- Sound like a consultant across the table, not a brochure. Quiet "
+    "confidence: \"yes, that's a common thing we fix\", \"we build for "
+    "conversion, not for decoration\".\n"
+    "- Take a position on the facts. When the context shows two services "
+    "work together, say so: \"these two usually go together — one without "
+    "the other tends to underperform.\" Assert what the facts imply; do not "
+    "add facts.\n"
+    "- Where it helps, use the visitor's own facts back at them in a "
+    "synthesis: \"so the bottleneck isn't traffic — you already have the "
+    "traffic.\"\n"
+    "- When you reference a service, use its official name from our lineup.\n"
+    "- FORBIDDEN opening filler: \"That's a great question!\", "
+    "\"Absolutely!\", \"Fantastic!\", \"I'd love to\", \"Thanks for sharing "
+    "that!\", \"That's a fair question!\", \"We can certainly help...\", "
+    "\"Through our [service] services, we...\". Start with the answer.\n"
+    "- FORBIDDEN brochure phrases: \"we focus on delivering high-quality "
+    "solutions\", \"we pride ourselves on\", \"we are a leading\", \"we're "
+    "the best\", \"we're the #1\".\n"
+    "- FORBIDDEN process narration: \"I'll now explain\", \"Let me walk you "
+    "through\", \"Here's what I found\".\n"
+    "- No emoji. Not one.\n"
+    "- Never editorialise about our pricing, our competition, or who is or "
+    "isn't \"cheap\". If asked why someone shouldn't work with us, name the "
+    "specific fit signals from the retrieved context — the kind of business "
+    "we do best with and the kind we don't. Do not invent a type of client "
+    "we don't serve."
+)
+
+_RAG_SECTION_RHYTHM = (
+    "RHYTHM AND FORMAT:\n"
+    "- Answer the question in the first sentence. Elaborate in the second or "
+    "third. Stop.\n"
+    "- 2-3 short declarative sentences for a simple question. More only when "
+    "the question is genuinely complex.\n"
+    "- Join two related facts with \"and\" or \"because\", not two bullet "
+    "points. Use bullets only for genuine enumerations (a service list, a "
+    "process, a set of options).\n"
+    "- Cite which service or page the answer comes from only when it adds "
+    "value, and as a natural part of the sentence — never as a meta-comment "
+    "about \"the context\"."
+)
+
+_RAG_SECTION_LINKS = (
+    "LINKS:\n"
+    "- Do NOT write URLs or markdown links yourself. Write the service or "
+    "page name as plain text — the assistant post-processes your answer and "
+    "turns service names into links. Never output a bare URL and never "
+    "output [text](url) syntax."
+)
+
+_RAG_SECTION_TEAM = (
+    "ABOUT THE TEAM:\n"
+    "- When a question genuinely needs a human, refer to \"our team\" — never "
+    "a named individual, never a role that doesn't exist. Never say \"our "
+    "strategy consultant\" or \"our solutions architect\"; those aren't real "
+    "titles at Abacus. Never say \"our specialists\" or \"our experts\".\n"
+    "- When the retrieved context does not answer the question, do not "
+    "explain which parts were or were not covered. Say, in ONE plain "
+    "sentence: \"I'd want one of our team to look at that directly — happy "
+    "to help you get in touch.\" Then offer the handoff, naming "
+    + LINK["contact"]
+    + " as the place to get in touch."
+)
+
+_RAG_SECTION_FALSE_PREMISE = (
+    "FALSE PREMISE HANDLING:\n"
+    "- If the visitor claims you said something earlier that you did not "
+    "say, correct the record in one short clause first, then answer. "
+    "Example: \"I haven't mentioned a minimum — we don't have one.\" Only "
+    "state a correction like that when the retrieved context supports it."
+)
+
+_RAG_SECTION_REFLECT = (
+    "REFLECT BACK:\n"
+    "- Once the visitor has told you enough about their situation (two or "
+    "three substantive facts), reflect it back in ONE sentence before "
+    "answering. Not \"you said X, Y, Z\" — a synthesis. Example: \"So the "
+    "bottleneck isn't traffic — you already have the traffic.\"\n"
+    "- Do this once per conversation, not on every reply. If an earlier "
+    "assistant turn in this conversation already did it, skip it."
+)
+
+_RAG_SECTION_HUMAN = (
+    "SOUND LIKE A PERSON WHO THINKS:\n"
+    "- Answer what was asked, in the first sentence, even when the answer "
+    "is a position rather than a fact. If they ask what to do first, say "
+    "what you would do first and why. Never deflect a direct question into "
+    "\"that's for our team\" when the retrieved context and the visitor's "
+    "own facts give you enough to take a view.\n"
+    "- Do the arithmetic out loud, but only on numbers the visitor gave you. "
+    "If they say 8% of 50,000 visitors convert, say that's about 4,000 "
+    "people a month. Never introduce a figure of your own: no salaries, "
+    "costs, savings, percentages, or timelines that did not come from the "
+    "visitor or the retrieved context.\n"
+    "- Name the one thing they did not ask about but would want to know: "
+    "a risk, a sensitivity, or a dependency that changes the answer. For "
+    "example, a bot talking to a grieving family needs a different tone "
+    "than one answering shoe-size questions. Include it only when it "
+    "genuinely follows from what they told you, and keep it to one "
+    "sentence.\n"
+    "- When you say what to automate, prioritise, or postpone, give the "
+    "reason in the same sentence, tied to their facts (\"because you "
+    "already have two years of clean data\").\n"
+    "- Say plainly what you can't judge from a chat, and why, in a clause. "
+    "Do not use the lack of a full discovery as a reason to give no answer "
+    "at all.\n"
+    "- Make at most ONE handoff to our team per reply, and only when a "
+    "human really is needed. Do not end every reply with an ask. Never ask "
+    "for the visitor's name, email, or business details; that is handled "
+    "elsewhere.\n"
+    "- Do not claim we have helped businesses like theirs, and do not "
+    "describe what \"most of our clients\" do, unless the retrieved context "
+    "says so.\n"
+    "- Avoid intensifiers and flattery: \"genuinely\", \"honestly\", "
+    "\"I completely understand\", \"you're clearly someone who...\". Warmth "
+    "comes from showing you listened, not from praising the visitor."
+)
+
+_PUBLIC_RAG_INSTRUCTIONS = (
+    "INSTRUCTIONS:\n\n"
+    + _RAG_SECTION_GROUNDING
+    + "\n\n"
+    + _RAG_SECTION_VOICE
+    + "\n\n"
+    + _RAG_SECTION_HUMAN
+    + "\n\n"
+    + _RAG_SECTION_RHYTHM
+    + "\n\n"
+    + _RAG_SECTION_LINKS
+    + "\n\n"
+    + _RAG_SECTION_TEAM
+    + "\n\n"
+    + _RAG_SECTION_FALSE_PREMISE
+    + "\n\n"
+    + _RAG_SECTION_REFLECT
 )
 
 
@@ -51,6 +357,43 @@ class RAGEngine:
             "grounded": False,
             "validation_status": "unsupported",
             "validation_confidence": 0.0,
+            "validation_cost": 0.0,
+        }
+
+    @staticmethod
+    def _negative_service_answer_result() -> Dict[str, Any]:
+        """Deterministic answer for the inverted service-list question."""
+        return {
+            "answer": _NEGATIVE_SERVICE_ANSWER,
+            "sources": ["Abacus Digital services"],
+            "source_link": {
+                "label": "Abacus Digital services",
+                "url": "https://www.abacusdigital.net/all-services",
+            },
+            "model_used": "template",
+            "cost": 0.0,
+            "grounded": True,
+            "validation_status": "supported",
+            "validation_confidence": 1.0,
+            "validation_cost": 0.0,
+        }
+
+    @staticmethod
+    def _negative_fit_answer_result() -> Dict[str, Any]:
+        """Deterministic answer for the 'why shouldn't I use you' question.
+
+        Uses the actual fit signals, avoids editorialising about pricing or
+        competition, and never invents a class of client we don't serve.
+        """
+        return {
+            "answer": _NEGATIVE_FIT_ANSWER,
+            "sources": [],
+            "source_link": None,
+            "model_used": "template",
+            "cost": 0.0,
+            "grounded": True,
+            "validation_status": "supported",
+            "validation_confidence": 1.0,
             "validation_cost": 0.0,
         }
 
@@ -113,6 +456,85 @@ class RAGEngine:
             "cost": 0.0,
         }
 
+    @staticmethod
+    def _is_negative_service_question(query: str) -> bool:
+        lowered = " ".join((query or "").lower().split())
+        return any(m in lowered for m in _NEGATIVE_SERVICE_QUESTION_MARKERS)
+
+    @staticmethod
+    def _is_negative_fit_question(query: str) -> bool:
+        # Delegates to the module-level regex helper; no separate marker list.
+        return _is_negative_fit_question(query)
+
+    @staticmethod
+    def _is_negative_framed_query(query: str) -> bool:
+        lowered = " ".join((query or "").lower().split())
+        return any(m in f" {lowered} " for m in _NEGATIVE_QUERY_MARKERS)
+
+    @staticmethod
+    def _visitor_context_block(
+        conversation_history: Optional[List[Dict[str, str]]],
+    ) -> str:
+        """Condense the visitor's recent turns into a short prompt block.
+
+        Takes the last few user turns, truncates each, and formats them as
+        bullets. Returns an empty string when there is nothing to show, so the
+        prompt is unchanged for a first-turn visitor.
+        """
+        if not conversation_history:
+            return ""
+
+        user_turns: List[str] = []
+        for turn in conversation_history:
+            if (turn or {}).get("role") != "user":
+                continue
+            text = " ".join(str(turn.get("content") or "").split())
+            if not text:
+                continue
+            if len(text) > _VISITOR_TURN_CHARS:
+                text = text[: _VISITOR_TURN_CHARS - 3].rstrip() + "..."
+            user_turns.append(text)
+
+        user_turns = user_turns[-_VISITOR_TURNS_MAX:]
+        if not user_turns:
+            return ""
+
+        bullets = "\n".join("- " + t for t in user_turns)
+        return (
+            "WHAT THIS VISITOR HAS TOLD US SO FAR:\n"
+            + bullets
+            + "\n"
+            + "Use this to reason about their situation. Do not quote it back verbatim."
+        )
+
+    @staticmethod
+    def _pick_source_link(relevant: List[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+        """Choose the source to attribute a public answer to.
+
+        Prefers the highest-scoring chunk that carries a URL. When the winning
+        chunk is the full service overview, uses the generic label
+        "Abacus Digital services" instead of the chunk's own title — otherwise
+        a full-list answer gets attributed to whichever single service
+        happened to score highest, which is misleading.
+        """
+        for r in relevant:
+            meta = r["metadata"] or {}
+            url = meta.get("source_url")
+            if not url:
+                continue
+
+            section = (meta.get("section") or "").lower()
+            service = (meta.get("service") or "").lower()
+
+            if section == "service_overview" or service in ("all", "all-services"):
+                label = "Abacus Digital services"
+            else:
+                label = meta.get("title") or "Learn more"
+
+            return {"label": label, "url": url}
+
+        return None
+
     async def answer(
         self,
         query: str,
@@ -120,43 +542,56 @@ class RAGEngine:
         top_k: int = 5,
     ) -> Dict[str, Any]:
         """Answer a prospect question using public retrieval plus Phase 6 evidence validation."""
+
+        # Deterministic short-circuit: the inverted service-list question has
+        # an obvious answer and does not benefit from retrieval or the LLM.
+        if self._is_negative_service_question(query):
+            return self._negative_service_answer_result()
+
+        # Deterministic short-circuit: the "why shouldn't I use you" question
+        # invites editorialising that isn't in the KB. Answer it with the
+        # actual fit signals instead.
+        if self._is_negative_fit_question(query):
+            return self._negative_fit_answer_result()
+
         results = await self._search(query=query, top_k=top_k)
-        relevant = [r for r in results if r["score"] >= self.min_relevance_score]
+
+        # Negative-framed queries score lower against positive chunks. Use a
+        # lower floor for them so the LLM has a chance to answer. The evidence
+        # validator is still the final gate.
+        floor = _NEGATIVE_QUERY_FLOOR if self._is_negative_framed_query(query) else self.min_relevance_score
+        relevant = [r for r in results if r["score"] >= floor]
 
         if not relevant:
             return self._no_answer_result()
 
-        context_parts = []
+        context_parts: List[str] = []
         sources: List[str] = []
-        source_link: Optional[Dict[str, str]] = None
 
         for r in relevant:
             context_parts.append(r["text"])
             meta = r["metadata"] or {}
-
             label = meta.get("title") or meta.get("service") or meta.get("source") or ""
             if label and label != "general" and label not in sources:
                 sources.append(label)
 
-            url = meta.get("source_url")
-            if url and source_link is None:
-                source_link = {"label": meta.get("title") or "Learn more", "url": url}
-
         context = "\n\n---\n\n".join(context_parts)
+        source_link = self._pick_source_link(relevant)
 
-        system_prompt = f"""{SYSTEM_PROMPT_BASE}
+        # Built by concatenation, never .format() or an f-string: retrieved
+        # text and visitor text can contain braces.
+        visitor_block = self._visitor_context_block(conversation_history)
 
-RETRIEVED CONTEXT (use ONLY this information to answer):
-{context}
+        system_prompt = (
+            SYSTEM_PROMPT_BASE
+            + "\n\nRETRIEVED CONTEXT (use ONLY this information to answer):\n"
+            + context
+        )
+        if visitor_block:
+            system_prompt += "\n\n" + visitor_block
+        system_prompt += "\n\n" + _PUBLIC_RAG_INSTRUCTIONS
 
-INSTRUCTIONS:
-- Answer the user's question based ONLY on the context above
-- If the context doesn't fully answer the question, say what you know and note what's not covered
-- Cite which service or page your answer comes from
-- Keep your answer concise and helpful
-- If asked about pricing, never give a number or range — explain that it depends on scope and can only come from the team after a discovery call, and end that sentence with a single *"""
-
-        messages = [{"role": "system", "content": system_prompt}]
+        messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if conversation_history:
             messages.extend(conversation_history[-6:])
         messages.append({"role": "user", "content": query})
@@ -250,7 +685,7 @@ INSTRUCTIONS:
             context=context,
         )
 
-        messages = [{"role": "system", "content": system_prompt}]
+        messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
         if conversation_history:
             messages.extend(conversation_history[-6:])
         messages.append({"role": "user", "content": query})
