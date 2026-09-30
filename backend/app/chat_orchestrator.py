@@ -6,6 +6,12 @@ booking / client support -> persistence -> CRM.
 Conversation state lives in memory for speed but is rehydrated from the database on a
 miss, so a free-tier cold start doesn't lose an in-flight conversation.
 
+On serverless deployments (Vercel), each request may land on a different container.
+A Redis-backed session cache bridges the gap: after every turn the full state is
+written to Redis with a 1-hour TTL, and on a cache miss the state is rehydrated from
+Redis before falling back to Postgres. If neither Redis env var is set, the module
+behaves exactly as before — in-memory only, DB as durable source of truth.
+
 This module is a CONTROL PLANE: it decides who owns each turn. It does not generate
 answers itself (apart from a few deterministic templates); answers come from the
 domain handlers (RAG, qualification, intake, booking, ...).
@@ -37,6 +43,7 @@ IDENTITY TURN CONTRACT:
 """
 
 import logging
+import os as _os
 from typing import Dict, Any, Optional, List, Tuple
 from datetime import datetime
 
@@ -71,6 +78,8 @@ from .suggestions import (
 from .crm_sync import crm_sync
 from .database import db
 
+logger = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # Optional Redis session cache
 # ---------------------------------------------------------------------------
@@ -79,25 +88,25 @@ from .database import db
 # Redis is a shared store that survives cold starts. If neither Redis env var
 # is present, `_redis_client` is None and the orchestrator falls back to
 # today's in-memory-only behaviour. Nothing breaks if Redis is unavailable.
-import os as _os
 
 try:
     from redis.asyncio import Redis as _AsyncRedis
-    _REDIS_URL = (
-        _os.environ.get("REDIS_URL")
-        or _os.environ.get("KV_URL")
-    )
+    _REDIS_URL = _os.environ.get("REDIS_URL") or _os.environ.get("KV_URL")
     _redis_client = (
         _AsyncRedis.from_url(_REDIS_URL, decode_responses=True)
         if _REDIS_URL else None
     )
 except Exception:
     _redis_client = None
-logger = logging.getLogger(__name__)
 
 MAX_CACHED_SESSIONS = 500
 TITLE_MIN_MESSAGE_COUNT = 2
 LEAD_NOTIFY_SUMMARY_FALLBACK_AFTER = 6
+
+# Redis TTL for session snapshots. One hour is long enough to survive any
+# realistic serverless cold start and short enough that stale sessions get
+# cleaned up automatically.
+_SESSION_REDIS_TTL_SECONDS = 3600
 
 BOOKING_EMAIL_ASK = (
     "Before I hand you off to book a call — what's the best email to send your "
@@ -403,12 +412,14 @@ class ChatOrchestrator:
     # ------------------------------------------------------------------
 
     async def get_state(self, session_id: str) -> ConversationState:
+        # Layer 1: in-memory cache. Fastest path.
         state = self._sessions.get(session_id)
         if state:
             return state
-        state = ConversationState(session_id=session_id)
-         # Redis is the second layer: if this container is cold but the
-        # conversation is recent, Redis has the full state snapshot.
+
+        # Layer 2: Redis. Survives serverless cold starts and container hops.
+        # If this container is cold but the conversation is recent, Redis has
+        # the full state snapshot.
         if _redis_client is not None:
             try:
                 raw = await _redis_client.get(f"session:{session_id}")
@@ -422,6 +433,8 @@ class ChatOrchestrator:
                     session_id,
                 )
 
+        # Layer 3: Postgres. Durable source of truth.
+        state = ConversationState(session_id=session_id)
         session = await db.get_session(session_id)
         if session:
             state.consent_given = session.consent_given
@@ -1083,12 +1096,13 @@ class ChatOrchestrator:
             await _redis_client.set(
                 f"session:{state.session_id}",
                 state.model_dump_json(),
-                ex=3600,
+                ex=_SESSION_REDIS_TTL_SECONDS,
             )
         except Exception:
             logger.exception(
                 "Redis write failed for session %s", state.session_id
             )
+
     # ------------------------------------------------------------------
     # Public prospect surface
     # ------------------------------------------------------------------
@@ -1130,6 +1144,8 @@ class ChatOrchestrator:
         # HARD SHORT-CIRCUIT: name-recall questions.
         if self._looks_like_name_recall_question(request.message):
             await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
             reply = self._name_recall_reply(state)
             await self._save_message(
                 session_id=request.session_id,
@@ -1139,6 +1155,9 @@ class ChatOrchestrator:
                 model_used="name_recall",
                 cost=0.0,
             )
+            state.messages.append({"role": "assistant", "content": reply})
+            state.message_count += 1
+            await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=reply,
@@ -1170,6 +1189,7 @@ class ChatOrchestrator:
             )
             state.messages.append({"role": "assistant", "content": reply})
             state.message_count += 1
+            await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=linkify_services(reply),
@@ -1234,6 +1254,7 @@ class ChatOrchestrator:
             )
             state.messages.append({"role": "assistant", "content": ack})
             state.message_count += 1
+            await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=ack,
@@ -1256,6 +1277,7 @@ class ChatOrchestrator:
             )
             state.messages.append({"role": "assistant", "content": booking_data["message"]})
             state.message_count += 1
+            await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=booking_data["message"],
@@ -1286,6 +1308,7 @@ class ChatOrchestrator:
             )
             state.messages.append({"role": "assistant", "content": ack})
             state.message_count += 1
+            await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=ack,
@@ -1561,10 +1584,22 @@ class ChatOrchestrator:
         )
 
     def _name_recall_reply(self, state: ConversationState) -> str:
-        """Reply to a name/company recall question from remembered state."""
-        name = (state.intake_data.get("name") or "").strip()
-        company = (state.intake_data.get("company") or "").strip()
-        business_type = (state.intake_data.get("business_type") or "").strip()
+        """Reply to a name/company recall question from remembered state.
+
+        The name is written to both `intake_data` and `qualification_data` by
+        different handlers. On a fresh container, only `qualification_data` is
+        guaranteed to have been rehydrated from the database, so we check
+        both and prefer whichever has the value.
+        """
+        def _get(key: str) -> str:
+            return (
+                (state.intake_data.get(key) or "").strip()
+                or (state.qualification_data.get(key) or "").strip()
+            )
+
+        name = _get("name")
+        company = _get("company")
+        business_type = _get("business_type")
 
         if name and company:
             reply = f"You're {name} from {company}."
