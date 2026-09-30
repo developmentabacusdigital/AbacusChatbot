@@ -33,7 +33,24 @@ ABACUS_KNOWLEDGE_BASE = {
             "clients": "50+",
             "projects": "200+",
             "regions": "US and Europe"
-        }
+        },
+        # Positioning block. This is the answer to "is Abacus a digital marketing
+        # company?" and to "how do you differentiate yourself?" — the difference
+        # is commitment, not capabilities.
+        "what_we_are": (
+            "We are a Digital Growth & Technology Management Partner — not a "
+            "digital marketing agency. The difference is commitment: an agency "
+            "takes a brief and delivers an asset; we commit to the outcome, "
+            "work alongside the client's team, and stay accountable to the "
+            "goals we set together. Our services are the tools we bring to "
+            "that partnership. Marketing is one of those tools, not what we are."
+        ),
+        "who_we_are_for": (
+            "We work best with clients who want a long-term partner, not a "
+            "one-off vendor. If someone is shopping purely for the cheapest "
+            "website, we're not the right fit — and we say so rather than "
+            "take the engagement."
+        ),
     },
     "services": {
         "web_design": {
@@ -256,17 +273,25 @@ def get_knowledge_chunks() -> List[Dict[str, Any]]:
     """
     chunks = []
 
-    # Company overview chunk
+    # Company overview chunk — includes the positioning block, which is what
+    # the RAG answers from when a visitor asks "is Abacus a digital marketing
+    # company?" or "how do you differentiate yourself?".
     overview = ABACUS_KNOWLEDGE_BASE["company_overview"]
     chunks.append({
         "id": "company_overview",
-        "text": f"""Abacus Digital - Company Overview
-Positioning: {overview['positioning']}
-Tagline: {overview['tagline']}
-{overview['elevator_pitch']}
-Target Audience: {overview['target_audience']}
-Core Capability Areas: {', '.join(overview['core_capabilities'])}
-Stats: {overview['stats']['clients']} clients, {overview['stats']['projects']} collaborative projects across {overview['stats']['regions']}.""",
+        "text": (
+            "Abacus Digital - Company Overview\n"
+            f"Positioning: {overview['positioning']}\n"
+            f"Tagline: {overview['tagline']}\n"
+            f"{overview['elevator_pitch']}\n"
+            f"Target Audience: {overview['target_audience']}\n"
+            f"Core Capability Areas: {', '.join(overview['core_capabilities'])}\n"
+            f"Stats: {overview['stats']['clients']} clients, "
+            f"{overview['stats']['projects']} collaborative projects across "
+            f"{overview['stats']['regions']}.\n\n"
+            f"WHAT WE ARE:\n{overview.get('what_we_are', '')}\n\n"
+            f"WHO WE ARE FOR:\n{overview.get('who_we_are_for', '')}"
+        ),
         "metadata": {
             "source": "company_overview",
             "section": "overview",
@@ -277,14 +302,18 @@ Stats: {overview['stats']['clients']} clients, {overview['stats']['projects']} c
     # Service chunks - create multiple chunks per service for better retrieval
     for service_key, service in ABACUS_KNOWLEDGE_BASE["services"].items():
         # Main service overview chunk
+        subs_block = "\n".join(
+            f"• {s['name']}: {s['description']}"
+            for s in service["sub_services"]
+        )
         chunks.append({
             "id": f"{service_key}_overview",
-            "text": f"""{service['name']}
-Tagline: {service['tagline']}
-{service['positioning']}
-
-Sub-services offered:
-{chr(10).join('• ' + s['name'] + ': ' + s['description'] for s in service['sub_services'])}""",
+            "text": (
+                f"{service['name']}\n"
+                f"Tagline: {service['tagline']}\n"
+                f"{service['positioning']}\n\n"
+                f"Sub-services offered:\n{subs_block}"
+            ),
             "metadata": {
                 "source": f"service_{service_key}",
                 "section": "service_overview",
@@ -293,10 +322,13 @@ Sub-services offered:
         })
 
         # Problems solved chunk
+        problems_block = "\n".join(f"• {p}" for p in service["problems_solved"])
         chunks.append({
             "id": f"{service_key}_problems",
-            "text": f"""{service['name']} - Problems We Solve:
-{chr(10).join('• ' + p for p in service['problems_solved'])}""",
+            "text": (
+                f"{service['name']} - Problems We Solve:\n"
+                f"{problems_block}"
+            ),
             "metadata": {
                 "source": f"service_{service_key}",
                 "section": "problems_solved",
@@ -306,10 +338,15 @@ Sub-services offered:
 
         # Process chunk (if available)
         if service.get("process"):
+            process_block = "\n".join(
+                f"Step {i+1}: {p}" for i, p in enumerate(service['process'])
+            )
             chunks.append({
                 "id": f"{service_key}_process",
-                "text": f"""{service['name']} - Our Process:
-{chr(10).join('Step ' + str(i+1) + ': ' + p for i, p in enumerate(service['process']))}""",
+                "text": (
+                    f"{service['name']} - Our Process:\n"
+                    f"{process_block}"
+                ),
                 "metadata": {
                     "source": f"service_{service_key}",
                     "section": "process",
@@ -319,11 +356,15 @@ Sub-services offered:
 
         # Individual sub-service chunks for more granular retrieval
         for sub in service["sub_services"]:
+            slug = sub['name'].lower().replace(' ', '_')[:30]
             chunks.append({
-                "id": f"{service_key}_{sub['name'].lower().replace(' ', '_')[:30]}",
-                "text": f"""{sub['name']} (part of {service['name']})
-{sub['description']}
-This is a sub-service under Abacus Digital's {service['name']} offering.""",
+                "id": f"{service_key}_{slug}",
+                "text": (
+                    f"{sub['name']} (part of {service['name']})\n"
+                    f"{sub['description']}\n"
+                    f"This is a sub-service under Abacus Digital's "
+                    f"{service['name']} offering."
+                ),
                 "metadata": {
                     "source": f"service_{service_key}",
                     "section": "sub_service",
@@ -332,12 +373,17 @@ This is a sub-service under Abacus Digital's {service['name']} offering.""",
             })
 
     # Cross-service positioning
+    cross_block = "\n".join(
+        f"• {p}" for p in ABACUS_KNOWLEDGE_BASE['cross_service_positioning']
+    )
     chunks.append({
         "id": "cross_service_positioning",
-        "text": f"""Abacus Digital - Cross-Service Positioning and Bundling:
-{chr(10).join('• ' + p for p in ABACUS_KNOWLEDGE_BASE['cross_service_positioning'])}
-
-These insights help recommend multi-service bundles to clients based on their needs.""",
+        "text": (
+            "Abacus Digital - Cross-Service Positioning and Bundling:\n"
+            f"{cross_block}\n\n"
+            "These insights help recommend multi-service bundles to clients "
+            "based on their needs."
+        ),
         "metadata": {
             "source": "cross_service",
             "section": "positioning",
@@ -349,13 +395,15 @@ These insights help recommend multi-service bundles to clients based on their ne
     web = ABACUS_KNOWLEDGE_BASE["website_info"]
     chunks.append({
         "id": "website_info",
-        "text": f"""Abacus Digital Website Information:
-URL: {web['url']}
-Title: {web['title']}
-Description: {web['description']}
-Contact Page: {web['contact_page']}
-Services Page: {web['services_page']}
-Blog: {web['blog_page']}""",
+        "text": (
+            "Abacus Digital Website Information:\n"
+            f"URL: {web['url']}\n"
+            f"Title: {web['title']}\n"
+            f"Description: {web['description']}\n"
+            f"Contact Page: {web['contact_page']}\n"
+            f"Services Page: {web['services_page']}\n"
+            f"Blog: {web['blog_page']}"
+        ),
         "metadata": {
             "source": "website",
             "section": "info",
@@ -548,13 +596,10 @@ def linkify_services(text: str) -> str:
         for m in pattern.finditer(text):
             if _is_protected(m.start(), m.end()):
                 continue
-            # Insert the link. Compute the new span so subsequent aliases
-            # refuse to touch it.
             before = text[: m.start()]
             matched = m.group(0)
             after = text[m.end():]
             link = f"[{matched}]({url})"
-            # The protected span in the new string is where the link now sits.
             new_start = len(before)
             new_end = new_start + len(link)
             text = before + link + after
@@ -563,6 +608,8 @@ def linkify_services(text: str) -> str:
             break
 
     return text
+
+
 def build_client_chunks(client, projects) -> List[Dict[str, Any]]:
     """
     Build access-controlled chunks for the Phase 3 client knowledge base.
@@ -572,11 +619,14 @@ def build_client_chunks(client, projects) -> List[Dict[str, Any]]:
     """
     chunks: List[Dict[str, Any]] = []
 
-    account = f"""Account overview for {client.company or client.name or client.email}
-Primary contact: {client.name or 'Unknown'} ({client.email})
-Company: {client.company or 'Not recorded'}
-Account manager: {client.account_manager_email or 'Unassigned'}
-Active projects: {len([p for p in projects if p.status == 'active'])} of {len(projects)} total."""
+    account = (
+        f"Account overview for {client.company or client.name or client.email}\n"
+        f"Primary contact: {client.name or 'Unknown'} ({client.email})\n"
+        f"Company: {client.company or 'Not recorded'}\n"
+        f"Account manager: {client.account_manager_email or 'Unassigned'}\n"
+        f"Active projects: {len([p for p in projects if p.status == 'active'])} "
+        f"of {len(projects)} total."
+    )
 
     chunks.append({
         "id": f"client_{client.id}_account",
@@ -589,24 +639,26 @@ Active projects: {len([p for p in projects if p.status == 'active'])} of {len(pr
     })
 
     for project in projects:
-        deliverables = "\n".join(f"• {d}" for d in project.deliverables) or "• None recorded"
-        docs = "\n".join(f"• {d}" for d in project.support_docs) or "• None recorded"
+        deliverables = (
+            "\n".join(f"• {d}" for d in project.deliverables)
+            or "• None recorded"
+        )
+        docs = (
+            "\n".join(f"• {d}" for d in project.support_docs)
+            or "• None recorded"
+        )
         chunks.append({
             "id": f"client_{client.id}_project_{project.id}",
-            "text": f"""Project: {project.name}
-Status: {project.status}
-Service line: {project.service_line or 'Not recorded'}
-Started: {project.started_at or 'Not recorded'}
-Target date: {project.target_date or 'Not recorded'}
-
-Progress notes:
-{project.progress_notes or 'No notes recorded.'}
-
-Deliverables:
-{deliverables}
-
-Support documentation:
-{docs}""",
+            "text": (
+                f"Project: {project.name}\n"
+                f"Status: {project.status}\n"
+                f"Service line: {project.service_line or 'Not recorded'}\n"
+                f"Started: {project.started_at or 'Not recorded'}\n"
+                f"Target date: {project.target_date or 'Not recorded'}\n\n"
+                f"Progress notes:\n{project.progress_notes or 'No notes recorded.'}\n\n"
+                f"Deliverables:\n{deliverables}\n\n"
+                f"Support documentation:\n{docs}"
+            ),
             "metadata": {
                 "client_id": client.id,
                 "project_id": project.id,
@@ -617,5 +669,3 @@ Support documentation:
         })
 
     return chunks
-
-
