@@ -71,6 +71,28 @@ from .suggestions import (
 from .crm_sync import crm_sync
 from .database import db
 
+# ---------------------------------------------------------------------------
+# Optional Redis session cache
+# ---------------------------------------------------------------------------
+# On serverless deployments (Vercel), each request can land on a different
+# container, so the in-memory `_sessions` dict is not reliable across turns.
+# Redis is a shared store that survives cold starts. If neither Redis env var
+# is present, `_redis_client` is None and the orchestrator falls back to
+# today's in-memory-only behaviour. Nothing breaks if Redis is unavailable.
+import os as _os
+
+try:
+    from redis.asyncio import Redis as _AsyncRedis
+    _REDIS_URL = (
+        _os.environ.get("REDIS_URL")
+        or _os.environ.get("KV_URL")
+    )
+    _redis_client = (
+        _AsyncRedis.from_url(_REDIS_URL, decode_responses=True)
+        if _REDIS_URL else None
+    )
+except Exception:
+    _redis_client = None
 logger = logging.getLogger(__name__)
 
 MAX_CACHED_SESSIONS = 500
@@ -385,6 +407,21 @@ class ChatOrchestrator:
         if state:
             return state
         state = ConversationState(session_id=session_id)
+         # Redis is the second layer: if this container is cold but the
+        # conversation is recent, Redis has the full state snapshot.
+        if _redis_client is not None:
+            try:
+                raw = await _redis_client.get(f"session:{session_id}")
+                if raw:
+                    state = ConversationState.model_validate_json(raw)
+                    self._cache(state)
+                    return state
+            except Exception:
+                logger.exception(
+                    "Redis read failed for session %s; falling through to DB",
+                    session_id,
+                )
+
         session = await db.get_session(session_id)
         if session:
             state.consent_given = session.consent_given
@@ -1034,6 +1071,24 @@ class ChatOrchestrator:
             self._sessions.pop(next(iter(self._sessions)), None)
         self._sessions[state.session_id] = state
 
+    async def _cache_redis(self, state: ConversationState):
+        """Persist the full session snapshot to Redis with a 1-hour TTL.
+
+        Runs after every turn. If Redis is not configured, or a write fails,
+        this is a no-op — the local dict and Postgres remain authoritative.
+        """
+        if _redis_client is None:
+            return
+        try:
+            await _redis_client.set(
+                f"session:{state.session_id}",
+                state.model_dump_json(),
+                ex=3600,
+            )
+        except Exception:
+            logger.exception(
+                "Redis write failed for session %s", state.session_id
+            )
     # ------------------------------------------------------------------
     # Public prospect surface
     # ------------------------------------------------------------------
@@ -1485,6 +1540,7 @@ class ChatOrchestrator:
             request.session_id, cost=response_data.get("cost", 0.0)
         )
         await self._update_category(state)
+        await self._cache_redis(state)
         await self._maybe_notify_new_lead(state)
         generated_title = await self._maybe_generate_title(state)
 
