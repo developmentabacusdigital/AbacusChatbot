@@ -37,9 +37,12 @@ EMAIL TURN CONTRACT:
 
 IDENTITY TURN CONTRACT:
 - A message that introduces the visitor's name, company, or role is routed
-  directly to intake so the extraction LLM persists it. Without this guard,
-  a message like "My name is John. We're Acme Manufacturing." classifies as
-  GREETING and the fields are never captured.
+  directly to intake so the extraction LLM persists it.
+
+POSITIONING TURN CONTRACT:
+- A message that asks whether Abacus is a digital marketing company is answered
+  with the positioning statement: we are a Digital Growth & Technology Management
+  Partner, not an agency. Never an admission-then-clarification.
 """
 
 import logging
@@ -350,6 +353,30 @@ _COMPANY_TEAM_PHRASES: Tuple[str, ...] = (
     "what is the abacus digital team",
 )
 
+_IS_MARKETING_COMPANY_PHRASES: Tuple[str, ...] = (
+    "is it a digital marketing company",
+    "is abacus a digital marketing company",
+    "is abacus digital a digital marketing company",
+    "are you a digital marketing company",
+    "are you a digital marketing agency",
+    "are you a marketing company",
+    "are you a marketing agency",
+    "is abacus a marketing agency",
+    "is abacus a marketing company",
+    "so you're a marketing company",
+    "so you're a digital marketing agency",
+    "you're just a marketing agency",
+)
+
+_IS_MARKETING_COMPANY_ANSWER = (
+    "No — we're a Digital Growth & Technology Management Partner, not a "
+    "digital marketing agency. Marketing is one of the tools we bring to "
+    "that partnership, not what we are. The difference is commitment: an "
+    "agency takes a brief and delivers an asset. We work alongside your "
+    "team, set measurable goals together, and stay accountable to those "
+    "goals over months, not weeks."
+)
+
 _COMPANY_TEAM_ANSWER = (
     "I don't have individual team bios in my knowledge base. "
     "The best way to get details on our team is a direct call — you can "
@@ -418,8 +445,6 @@ class ChatOrchestrator:
             return state
 
         # Layer 2: Redis. Survives serverless cold starts and container hops.
-        # If this container is cold but the conversation is recent, Redis has
-        # the full state snapshot.
         if _redis_client is not None:
             try:
                 raw = await _redis_client.get(f"session:{session_id}")
@@ -847,7 +872,7 @@ class ChatOrchestrator:
             "for testing purpose", "just for testing",
         )
         if any(m in text for m in meta_markers):
-            return False
+            return False        
         return True
 
     @staticmethod
@@ -900,6 +925,11 @@ class ChatOrchestrator:
             "do you know my company", "do you remember my company",
         )
         return any(p in text for p in recall_phrases)
+
+    @staticmethod
+    def _is_marketing_company_question(message: str) -> bool:
+        text = " ".join((message or "").lower().split()).strip(" ?!.,")
+        return any(p in text for p in _IS_MARKETING_COMPANY_PHRASES)
 
     # ------------------------------------------------------------------
     # Company knowledge gate
@@ -1137,6 +1167,30 @@ class ChatOrchestrator:
             return ChatResponse(
                 session_id=request.session_id,
                 message=decline,
+                intent="general",
+                suggestions=[],
+            )
+
+        # HARD SHORT-CIRCUIT: "is this a marketing company?" — must answer
+        # with the positioning, never with an admission-then-clarification.
+        if self._is_marketing_company_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_IS_MARKETING_COMPANY_ANSWER,
+                intent="general",
+                model_used="positioning_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _IS_MARKETING_COMPANY_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_IS_MARKETING_COMPANY_ANSWER,
                 intent="general",
                 suggestions=[],
             )
