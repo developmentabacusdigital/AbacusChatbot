@@ -6,3 +6,5 @@ backend/.env
 backend/data/
 .pytest_cache/
 .DS_Store
+
+.vercel
