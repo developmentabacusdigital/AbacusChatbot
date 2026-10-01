@@ -350,7 +350,7 @@
 
         const sourceUrl = options.sourceLink && safeUrl(options.sourceLink.url);
         if (sourceUrl) {
-            html += `<div class="abacus-source-link">🔗 <a href="${escapeAttr(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(options.sourceLink.label || 'Learn more')}</a></div>`;
+            html += `<div class="abacus-source-link"><a href="${escapeAttr(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(options.sourceLink.label || 'Learn more')}</a></div>`;
         }
 
         const bookingHref = safeUrl(options.bookingUrl);
@@ -488,7 +488,7 @@
         const consent = document.getElementById('abacus-consent');
 
         const showList = next === 'list';
-        if (listEl) listEl.style.display = showList ? '' : 'none';
+        if (listEl) listEl.style.display = showList ? 'flex' : 'none';
         if (messagesEl) messagesEl.style.display = showList ? 'none' : '';
         if (inputArea) inputArea.style.display = showList ? 'none' : '';
         if (typing) typing.style.display = showList ? 'none' : '';
@@ -601,7 +601,7 @@
         showQuickActionsIfEmpty();
 
         addMessage('assistant',
-            'Hi! 👋 I\'m the Abacus Digital assistant. I can answer questions about our services, ' +
+            'Hi! I\'m the Abacus Digital assistant. I can answer questions about our services, ' +
             'help scope a project, or get you booked in with the team.\n\n' +
             'A quick note: this chat may be recorded so we can follow up with you.',
             { skipPersist: true }
@@ -761,7 +761,7 @@
         } else {
             const name = (clientInfo && clientInfo.name) || 'there';
             addMessage('assistant',
-                `Hi ${name} 👋 You're signed in to Abacus Digital support. I can check your project ` +
+                `Hi ${name} You're signed in to Abacus Digital support. I can check your project ` +
                 'status, deliverables, and support docs. If you\'d rather speak to your account manager, just say so.',
                 { skipPersist: true }
             );
