@@ -125,8 +125,10 @@ class LeadRecord(BaseModel):
 # extracts is checked against this set before it reaches a SQL statement.
 LEAD_WRITABLE_FIELDS = frozenset({
     "name", "email", "phone", "company", "business_type", "pain_point",
+    "goals", "current_state", "success_criteria", "constraints",
     "budget_band", "timeline", "decision_maker", "service_interest",
     "qualification_score", "transcript_summary", "next_step",
+    "current_site_url",
 })
 
 

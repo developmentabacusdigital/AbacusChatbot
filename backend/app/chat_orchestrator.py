@@ -872,7 +872,7 @@ class ChatOrchestrator:
             "for testing purpose", "just for testing",
         )
         if any(m in text for m in meta_markers):
-            return False        
+            return False
         return True
 
     @staticmethod
@@ -1244,6 +1244,7 @@ class ChatOrchestrator:
             state.messages.append({"role": "assistant", "content": reply})
             state.message_count += 1
             await self._cache_redis(state)
+            await self._maybe_notify_new_lead(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=linkify_services(reply),
@@ -1332,6 +1333,7 @@ class ChatOrchestrator:
             state.messages.append({"role": "assistant", "content": booking_data["message"]})
             state.message_count += 1
             await self._cache_redis(state)
+            await self._maybe_notify_new_lead(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=booking_data["message"],
@@ -1363,6 +1365,7 @@ class ChatOrchestrator:
             state.messages.append({"role": "assistant", "content": ack})
             state.message_count += 1
             await self._cache_redis(state)
+            await self._maybe_notify_new_lead(state)
             return ChatResponse(
                 session_id=request.session_id,
                 message=ack,
