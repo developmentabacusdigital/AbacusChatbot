@@ -196,6 +196,146 @@
     text-align: center;
     box-shadow: var(--abacus-shadow-sm);
 }
+/* ===================================================
+   Hover states + disclaimer
+   =================================================== */
+
+/* Send button */
+.abacus-send-btn {
+    transition: background-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+.abacus-send-btn:hover:not(:disabled) {
+    background-color: var(--abacus-primary-dark, #0a6c4a);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(10, 108, 74, 0.22);
+}
+.abacus-send-btn:active:not(:disabled) {
+    transform: translateY(0);
+}
+.abacus-send-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+/* Header icon buttons: back, new chat, close */
+.abacus-back-btn,
+.abacus-newchat-btn,
+.abacus-header-close {
+    transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+    border-radius: 6px;
+    padding: 6px;
+}
+.abacus-back-btn:hover,
+.abacus-newchat-btn:hover,
+.abacus-header-close:hover {
+    background-color: rgba(0, 0, 0, 0.06);
+    color: var(--abacus-primary, #0d8a5e);
+}
+.abacus-header-close:hover {
+    color: #c0392b;
+    background-color: rgba(192, 57, 43, 0.08);
+}
+
+/* Quick-action chips */
+.abacus-quick-btn {
+    transition: background-color 0.15s ease, border-color 0.15s ease,
+                color 0.15s ease, transform 0.15s ease;
+    cursor: pointer;
+}
+.abacus-quick-btn:hover {
+    background-color: var(--abacus-primary-soft, #e6f4ee);
+    border-color: var(--abacus-primary, #0d8a5e);
+    color: var(--abacus-primary-darkest, #084d34);
+    transform: translateY(-1px);
+}
+.abacus-quick-btn:active {
+    transform: translateY(0);
+}
+
+/* Suggestion chips (inline, after a bot message) */
+.abacus-suggestion-btn {
+    transition: background-color 0.15s ease, border-color 0.15s ease,
+                color 0.15s ease, transform 0.15s ease;
+    cursor: pointer;
+}
+.abacus-suggestion-btn:hover {
+    background-color: var(--abacus-primary-soft, #e6f4ee);
+    border-color: var(--abacus-primary, #0d8a5e);
+    color: var(--abacus-primary-darkest, #084d34);
+    transform: translateY(-1px);
+}
+
+/* Chat-list rows */
+.abacus-chatlist-row {
+    transition: background-color 0.15s ease, transform 0.15s ease,
+                box-shadow 0.15s ease;
+    cursor: pointer;
+}
+.abacus-chatlist-row:hover {
+    background-color: var(--abacus-surface-hover, #f2f5f9);
+    transform: translateX(2px);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+/* "Start a new chat" button in list view */
+.abacus-chatlist-new {
+    transition: background-color 0.15s ease, border-color 0.15s ease,
+                color 0.15s ease;
+    cursor: pointer;
+}
+.abacus-chatlist-new:hover {
+    background-color: var(--abacus-primary-soft, #e6f4ee);
+    border-color: var(--abacus-primary, #0d8a5e);
+    color: var(--abacus-primary-darkest, #084d34);
+}
+
+/* Booking CTA */
+.abacus-booking-btn {
+    transition: background-color 0.18s ease, transform 0.18s ease,
+                box-shadow 0.18s ease;
+}
+.abacus-booking-btn:hover {
+    background-color: var(--abacus-primary-dark, #0a6c4a);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(10, 108, 74, 0.22);
+}
+
+/* Trigger button (floating chat bubble) */
+.abacus-trigger {
+    transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.abacus-trigger:hover {
+    transform: scale(1.05);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.abacus-trigger:active {
+    transform: scale(0.98);
+}
+
+/* Disclaimer line above "Powered by" */
+.abacus-disclaimer {
+    text-align: center;
+    font-size: 11px;
+    color: var(--abacus-text-muted, #8895a7);
+    padding: 0 var(--abacus-gap-md, 12px) 2px;
+    line-height: 1.4;
+}
+
+/* Respect the OS-level reduced-motion setting */
+@media (prefers-reduced-motion: reduce) {
+    .abacus-send-btn,
+    .abacus-back-btn,
+    .abacus-newchat-btn,
+    .abacus-header-close,
+    .abacus-quick-btn,
+    .abacus-suggestion-btn,
+    .abacus-chatlist-row,
+    .abacus-chatlist-new,
+    .abacus-booking-btn,
+    .abacus-trigger {
+        transition: none;
+    }
+}
 
 /* ===================================================
    Chat window

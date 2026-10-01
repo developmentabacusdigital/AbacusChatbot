@@ -27,15 +27,12 @@
     // fetches the new one instead of silently rendering stale styles against the
     // current JS. (The script tag itself is controlled by the embedding page — see
     // widget/index.html and widget/client.html, which carry the same param.)
-    const WIDGET_VERSION = '2026-08-13.2';
+    const WIDGET_VERSION = '2026-10-01.2';
 
     // ---- Configuration ----
     const SCRIPT = document.currentScript;
     const attr = (name, fallback) => (SCRIPT && SCRIPT.getAttribute(name)) || fallback;
 
-    // Default to the origin the script itself was served from — on the Framer site the
-    // script comes from the backend, and locally it keeps the test pages on whatever
-    // port uvicorn happens to be running.
     function defaultApiUrl() {
         try {
             if (SCRIPT && SCRIPT.src) {
@@ -57,6 +54,8 @@
     const TOKEN_KEY = 'abacus_client_token';
     const TRANSCRIPT_PREFIX = 'abacus_transcript_' + MODE + '_';
 
+    const WELCOME_MESSAGE = 'Hi — what can I help you with?';
+
     // ---- State ----
     let sessionId = null;
     let visitorId = null;
@@ -70,10 +69,10 @@
     let view = 'chat'; // 'chat' | 'list' — public mode only
     let bootedOnce = false;
 
-    // ---- Storage helpers (private browsing can throw on access) ----
+    // ---- Storage helpers ----
     function store(key, value) {
         try { value === null ? localStorage.removeItem(key) : localStorage.setItem(key, value); }
-        catch (e) { /* storage unavailable; state simply won't persist */ }
+        catch (e) { /* storage unavailable */ }
     }
     function read(key) {
         try { return localStorage.getItem(key); } catch (e) { return null; }
@@ -96,11 +95,7 @@
         document.head.appendChild(link);
     }
 
-    // ---- Load GSAP (progressive enhancement) ----
-    // The widget is fully functional and smooth on CSS transitions alone — GSAP is
-    // layered on top for nicer easing and staggered reveals. If the CDN is blocked or
-    // slow, hasGSAP() simply stays false and every animated call site below falls
-    // through to its CSS-driven default, so nothing breaks or looks unfinished.
+    // ---- Load GSAP ----
     function hasGSAP() { return typeof window.gsap !== 'undefined'; }
 
     function loadGSAP() {
@@ -110,8 +105,6 @@
         script.src = 'https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js';
         script.async = true;
         script.onload = () => {
-            // Flips a CSS switch (see .abacus-gsap rules) that hands entrance/exit
-            // animation over to the tweens below, so CSS and GSAP never fight.
             const root = document.getElementById('abacus-chat-widget');
             if (root) root.classList.add('abacus-gsap');
         };
@@ -199,11 +192,6 @@
                     <div class="abacus-chatlist-rows" id="abacus-chatlist-rows"></div>
                 </div>`}
 
-                <div class="abacus-consent ${isClient ? '' : 'visible'}" id="abacus-consent">
-                    <span class="abacus-consent-icon">🔒</span>
-                    <span>This chat may be recorded to follow up with you. By continuing, you agree.</span>
-                </div>
-
                 ${isClient ? `
                 <div class="abacus-login" id="abacus-login">
                     <div class="abacus-login-title">Client sign-in</div>
@@ -236,6 +224,10 @@
                             </svg>
                         </button>
                     </div>
+                    ${isClient ? '' : `
+                    <div class="abacus-disclaimer">
+                        By continuing, this chat may be recorded for follow-up.
+                    </div>`}
                     <div class="abacus-powered">
                         Powered by <a href="https://www.abacusdigital.net" target="_blank" rel="noopener">Abacus Digital</a>
                     </div>
@@ -255,8 +247,6 @@
 
     function escapeAttr(text) { return escapeHtml(text); }
 
-    // Only http(s) and mailto links are rendered; anything else (javascript:, data:)
-    // is dropped so model output can never inject an executable URL.
     function safeUrl(url) {
         const trimmed = String(url || '').trim();
         return /^(https?:\/\/|mailto:)/i.test(trimmed) ? trimmed : '';
@@ -265,8 +255,6 @@
     function renderMarkdown(text) {
         if (!text) return '';
 
-        // Inline formatting first (bold, links) — safe to run before splitting into
-        // blocks since neither pattern spans a line break.
         const inline = escapeHtml(text)
             .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
             .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match, label, url) => {
@@ -279,14 +267,6 @@
         const BULLET_RE = /^[•●\-*]\s+/;
         const NUMBERED_RE = /^\d+\.\s+/;
 
-        // Split on blank lines into blocks, then walk each block's lines grouping
-        // consecutive bullets into one clean <ul> (no stray <br> between items — that
-        // was inserting a spurious extra line break after every bullet) and consecutive
-        // prose lines into one <p> (single line breaks preserved as <br>). A block often
-        // mixes an intro line with a bullet run right underneath it, with no blank line
-        // in between, so list detection has to work within a block, not just across them.
-        // Block-to-block and run-to-run spacing comes from CSS margins, never literal
-        // <br><br>.
         return inline.split(/\n{2,}/).map(block => {
             const lines = block.split('\n').filter(l => l.trim().length);
             if (!lines.length) return '';
@@ -336,8 +316,6 @@
         const messagesEl = document.getElementById('abacus-messages');
         if (!messagesEl) return;
 
-        // Only the most recently attached suggestion chips should stay actionable —
-        // once the conversation moves on, older chip rows are stripped.
         messagesEl.querySelectorAll('.abacus-suggestions').forEach(el => el.remove());
 
         const isUser = role === 'user';
@@ -355,14 +333,12 @@
 
         const bookingHref = safeUrl(options.bookingUrl);
         if (options.showBooking && bookingHref) {
-            html += `<a class="abacus-booking-btn" href="${escapeAttr(bookingHref)}" target="_blank" rel="noopener noreferrer">📅 Book Discovery Call</a>`;
+            html += `<a class="abacus-booking-btn" href="${escapeAttr(bookingHref)}" target="_blank" rel="noopener noreferrer">Book Discovery Call</a>`;
         }
 
         msgDiv.innerHTML = html + '</div>';
         messagesEl.appendChild(msgDiv);
 
-        // Restored/cached transcripts render instantly; only genuinely new turns
-        // (a live send or reply) get the entrance animation.
         if (hasGSAP() && !options.skipAnimation) {
             gsap.fromTo(msgDiv,
                 { opacity: 0, y: 12, scale: 0.98 },
@@ -394,7 +370,7 @@
         if (!options.skipPersist) persistTranscript(role, content, options);
     }
 
-    // ---- Per-chat transcript cache (instant reopen; server stays the source of truth) ----
+    // ---- Per-chat transcript cache ----
     function transcriptKey(id) { return TRANSCRIPT_PREFIX + id; }
 
     function persistTranscript(role, content, options) {
@@ -425,11 +401,6 @@
         if (messageCount > 0) hideQuickActions();
     }
 
-    function hideConsentBanner() {
-        const consent = document.getElementById('abacus-consent');
-        if (consent) consent.classList.remove('visible');
-    }
-
     function hideQuickActions() {
         const el = document.getElementById('abacus-quick-actions');
         if (el) el.style.display = 'none';
@@ -450,7 +421,7 @@
         if (el) el.textContent = text;
     }
 
-    // ---- Backend availability: degrade to the contact form (PRD 8) ----
+    // ---- Backend availability ----
     async function checkBackend() {
         try {
             const res = await fetch(`${API_URL}/health`, { method: 'GET' });
@@ -475,7 +446,7 @@
         );
     }
 
-    // ---- View switching (public mode: chat list <-> chat) ----
+    // ---- View switching ----
     function setView(next) {
         view = next;
         const listEl = document.getElementById('abacus-chatlist');
@@ -485,14 +456,12 @@
         const backBtn = document.getElementById('abacus-back');
         const newBtn = document.getElementById('abacus-newchat');
         const typing = document.getElementById('abacus-typing');
-        const consent = document.getElementById('abacus-consent');
 
         const showList = next === 'list';
         if (listEl) listEl.style.display = showList ? 'flex' : 'none';
         if (messagesEl) messagesEl.style.display = showList ? 'none' : '';
         if (inputArea) inputArea.style.display = showList ? 'none' : '';
         if (typing) typing.style.display = showList ? 'none' : '';
-        if (consent) consent.style.display = showList ? 'none' : '';
         if (quick) quick.style.display = showList ? 'none' : (messageCount ? 'none' : '');
         if (backBtn) backBtn.style.display = showList ? 'none' : '';
         if (newBtn) newBtn.style.display = showList ? 'none' : '';
@@ -558,7 +527,6 @@
         messageCount = 0;
         consentGiven = true;
         setView('chat');
-        hideConsentBanner();
 
         const cached = loadCachedTranscript(id);
         if (cached && cached.length) {
@@ -591,21 +559,14 @@
         sessionId = generateId();
         store(CURRENT_SESSION_KEY, sessionId);
         messageCount = 0;
-        consentGiven = false;
+        consentGiven = true;
         setView('chat');
 
         const messagesEl = document.getElementById('abacus-messages');
         if (messagesEl) messagesEl.innerHTML = '';
-        const consent = document.getElementById('abacus-consent');
-        if (consent) consent.classList.add('visible');
         showQuickActionsIfEmpty();
 
-        addMessage('assistant',
-            'Hi! I\'m the Abacus Digital assistant. I can answer questions about our services, ' +
-            'help scope a project, or get you booked in with the team.\n\n' +
-            'A quick note: this chat may be recorded so we can follow up with you.',
-            { skipPersist: true }
-        );
+        addMessage('assistant', WELCOME_MESSAGE, { skipPersist: true });
 
         const input = document.getElementById('abacus-input');
         if (input) input.focus();
@@ -628,11 +589,7 @@
 
         hideQuickActions();
 
-        if (!consentGiven) {
-            consentGiven = true;
-            const consent = document.getElementById('abacus-consent');
-            if (consent) consent.classList.remove('visible');
-        }
+        consentGiven = true;
 
         setTyping(true);
         const sendBtn = document.getElementById('abacus-send');
@@ -713,8 +670,6 @@
             });
             const data = await res.json();
             if (msgEl) msgEl.textContent = data.message;
-
-            // Local development without an email provider: the API hands back the token
             if (data.debug_token) verifyToken(data.debug_token);
         } catch (e) {
             if (msgEl) msgEl.textContent = 'Could not reach the server. Please try again shortly.';
@@ -761,7 +716,7 @@
         } else {
             const name = (clientInfo && clientInfo.name) || 'there';
             addMessage('assistant',
-                `Hi ${name} You're signed in to Abacus Digital support. I can check your project ` +
+                `Hi ${name}. You're signed in to Abacus Digital support. I can check your project ` +
                 'status, deliverables, and support docs. If you\'d rather speak to your account manager, just say so.',
                 { skipPersist: true }
             );
@@ -820,8 +775,6 @@
             if (hasGSAP()) {
                 gsap.killTweensOf(chatWindow);
                 if (isOpen) {
-                    // Adding .open first flips visibility on immediately (CSS transition
-                    // is disabled while .abacus-gsap is active) so the tween is visible.
                     chatWindow.classList.add('open');
                     gsap.fromTo(chatWindow,
                         { opacity: 0, y: 16, scale: 0.96 },
@@ -863,8 +816,6 @@
             return;
         }
 
-        // Resume whatever chat was open last time this page loaded; otherwise land on
-        // the chat list if there's history, or start fresh if this is a first visit.
         const current = read(CURRENT_SESSION_KEY);
         if (current) {
             const cached = loadCachedTranscript(current);
@@ -872,13 +823,9 @@
                 sessionId = current;
                 consentGiven = true;
                 setView('chat');
-                hideConsentBanner();
                 renderTranscript(cached);
                 return;
             }
-            // A pointer with nothing cached locally (e.g. storage was cleared) is still
-            // worth resuming from the server rather than dropping the visitor into a
-            // brand-new chat.
             await openChat(current);
             return;
         }
@@ -934,7 +881,6 @@
             if (e.key === 'Enter') requestMagicLink();
         });
 
-        // Public-mode chat list navigation
         const backBtn = document.getElementById('abacus-back');
         if (backBtn) backBtn.addEventListener('click', showChatListView);
 
@@ -948,7 +894,6 @@
             if (e.key === 'Escape' && isOpen) toggleChat();
         });
 
-        // Close out the session so the backend can summarise it for the sales team
         window.addEventListener('pagehide', () => {
             if (MODE === 'public' && sessionId && messageCount > 1 && navigator.sendBeacon) {
                 navigator.sendBeacon(`${API_URL}/api/sessions/${sessionId}/end`);
@@ -967,7 +912,6 @@
 
         if (MODE === 'client') {
             sessionId = read(CURRENT_SESSION_KEY);
-            // A magic link lands on the page as ?token=...; consume it and clean the URL
             const params = new URLSearchParams(window.location.search);
             const token = params.get('token');
             if (token) {
