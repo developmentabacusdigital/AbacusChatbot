@@ -295,7 +295,7 @@ Respond as a JSON object:
         lines.append(f"\n**Qualification Score:** {score:.0%}")
 
         if score >= QUALIFICATION_THRESHOLD:
-            lines.append("✅ **Status:** Qualified for discovery call")
+            lines.append(" **Status:** Qualified for discovery call")
         else:
             lines.append("📌 **Status:** Not yet qualified — needs more information")
 

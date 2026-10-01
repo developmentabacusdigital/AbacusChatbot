@@ -47,7 +47,7 @@ During the call, we'll:
 • Outline a tailored approach and timeline
 • Give you a clear picture of investment and next steps
 
-👉 **[Book your free discovery call here]({self.calendly_url})**
+**[Book your free discovery call here]({self.calendly_url})**
 
 The call is completely free, no obligations. We just want to make sure we're the right fit for you!"""
 
@@ -76,7 +76,7 @@ The call is completely free, no obligations. We just want to make sure we're the
 
 {chr(10).join(resources)}
 
-Feel free to ask me any other questions about our services — I'm here to help! 😊"""
+Feel free to ask me any other questions about our services — I'm here to help! """
 
 
 # Singleton

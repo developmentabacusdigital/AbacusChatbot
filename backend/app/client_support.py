@@ -139,7 +139,7 @@ class ClientSupport:
         name = state.client_name or "there"
         company = f" at {state.client_company}" if state.client_company else ""
         return (
-            f"Hi {name}{company} 👋 You're signed in to the Abacus Digital client portal. "
+            f"Hi {name}{company}  You're signed in to the Abacus Digital client portal. "
             "I can check your project status, deliverables, and support docs. "
             "If you'd rather speak to your account manager, just say so and I'll pass it on."
         )

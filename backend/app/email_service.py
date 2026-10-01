@@ -4,13 +4,20 @@ Abacus Digital Chatbot - Transactional Email (PRD Phase 2 / 9.1)
 Free-tier providers (Resend or Brevo). Follow-up emails are drafted by the bot but
 queued for human approval by default; nothing reaches a visitor until someone on the
 team approves it from the dashboard.
+
+Internal notifications — lead alerts and client escalations — bypass approval and
+go straight out, since they're for the team, not the visitor.
+
+The lead notification is deliberately formatted as a mini sales brief: contact
+block, what the visitor told us, qualification score with banding, and a next
+step. Everything is scannable in a phone notification preview.
 """
 
 import html
 import logging
 import re
 from datetime import datetime
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List, Tuple
 
 import httpx
 
@@ -50,7 +57,9 @@ class EmailService:
             return bool(settings.brevo_api_key)
         return False
 
-    # --- Queue / send ---
+    # ------------------------------------------------------------------
+    # Queue / send
+    # ------------------------------------------------------------------
 
     async def queue(
         self,
@@ -62,7 +71,8 @@ class EmailService:
     ) -> EmailRecord:
         """
         Persist an email. Sends immediately only when approval is not required
-        (or the caller explicitly overrides, e.g. a magic link).
+        (or the caller explicitly overrides, e.g. a magic link or an internal
+        team notification).
         """
         record = EmailRecord(
             session_id=session_id,
@@ -174,7 +184,7 @@ class EmailService:
         return str(resp.json().get("messageId", ""))
 
     @staticmethod
-    def _parse_from(from_header: str) -> tuple[str, str]:
+    def _parse_from(from_header: str) -> Tuple[str, str]:
         match = re.match(r"^\s*(.*?)\s*<([^>]+)>\s*$", from_header)
         if match:
             return match.group(1) or "Abacus Digital", match.group(2)
@@ -182,26 +192,80 @@ class EmailService:
 
     @staticmethod
     def _to_html(body: str) -> str:
-        """Minimal, safe text-to-HTML. Visitor-supplied content is escaped."""
+        """Minimal, safe text-to-HTML. Visitor-supplied content is escaped.
+
+        Renders the plain-text body with:
+        - section headers under a line of box-drawing characters,
+        - bold spans for **text**,
+        - clickable URLs,
+        - and monospace sections for the aligned key/value blocks so they
+          stay readable when the columns are wider than the mobile viewport.
+        """
         escaped = html.escape(body)
-        escaped = re.sub(r"^# (.+)$", r"<h2>\1</h2>", escaped, flags=re.MULTILINE)
-        escaped = re.sub(r"^## (.+)$", r"<h3>\1</h3>", escaped, flags=re.MULTILINE)
+
+        # Bold.
         escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+
+        # URLs become clickable.
         escaped = re.sub(
-            r"(https?://[^\s<]+)", r'<a href="\1">\1</a>', escaped
+            r"(https?://[^\s<]+)",
+            r'<a href="\1" style="color:#0a66c2;text-decoration:none">\1</a>',
+            escaped,
         )
+
+        # Section headers of the form:
+        # ─────  CONTACT  ─────
+        # The five box-drawing characters on each side are converted into a
+        # small caps heading.
+        def _section_header(match: re.Match) -> str:
+            label = match.group(1).strip()
+            return (
+                '<p style="margin:20px 0 6px;font-size:11px;font-weight:600;'
+                'letter-spacing:0.08em;color:#6b7280;text-transform:uppercase">'
+                f'{label}</p>'
+            )
+
+        escaped = re.sub(
+            r"─{3,}\s+(.+?)\s+─{3,}",
+            _section_header,
+            escaped,
+        )
+
+        # Preserve the alignment of the key/value blocks by rendering runs of
+        # indented lines inside a <pre> block with a monospace font.
+        def _preserve_block(match: re.Match) -> str:
+            block = match.group(0)
+            return (
+                '<pre style="margin:4px 0 12px;font-family:ui-monospace,'
+                'SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;'
+                'line-height:1.55;white-space:pre-wrap;word-break:break-word">'
+                f'{block}</pre>'
+            )
+
+        escaped = re.sub(
+            r"(?:^[ \t]{2,}\S.*(?:\n|$))+",
+            _preserve_block,
+            escaped,
+            flags=re.MULTILINE,
+        )
+
+        # Everything else: newlines become <br>.
         escaped = escaped.replace("\n", "<br>")
+
         return (
             '<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;'
-            'font-size:15px;line-height:1.6;color:#1a1a1a;max-width:600px">'
+            'font-size:15px;line-height:1.6;color:#1a1a1a;max-width:640px">'
             f"{escaped}"
             '<hr style="border:none;border-top:1px solid #e5e5e5;margin:24px 0">'
             '<p style="font-size:12px;color:#888">Abacus Digital · '
-            '<a href="https://www.abacusdigital.net">abacusdigital.net</a></p>'
+            '<a href="https://www.abacusdigital.net" style="color:#888">'
+            'abacusdigital.net</a></p>'
             "</div>"
         )
 
-    # --- Drafting ---
+    # ------------------------------------------------------------------
+    # Visitor-facing drafting
+    # ------------------------------------------------------------------
 
     async def draft_intake_followup(
         self,
@@ -292,6 +356,10 @@ The Abacus Digital team"""
             force_send=True,
         )
 
+    # ------------------------------------------------------------------
+    # Internal team notifications (bypass approval)
+    # ------------------------------------------------------------------
+
     async def notify_new_lead(
         self,
         to_email: str,
@@ -299,40 +367,137 @@ The Abacus Digital team"""
         session_id: str,
     ) -> EmailRecord:
         """
-        Internal alert fired the moment a visitor's name and email are both known — a
-        snapshot of whatever's been gathered so far, not a customer-facing message, so
-        it bypasses approval the same way an escalation alert does.
+        Internal alert fired the moment a visitor's name and email are both
+        known — a snapshot of whatever's been gathered so far. Not a
+        customer-facing message, so it bypasses approval.
+
+        The body is a mini sales brief: contact block, what they told us,
+        qualification with score band, next step. Empty rows are hidden so a
+        visitor who only gave two facts produces a two-line email, not a
+        wall of dashes.
         """
-        def field(key: str) -> str:
-            value = lead_data.get(key)
-            if value in (None, "", "null"):
-                return "—"
+        def _clean(value: Any) -> str:
+            if value in (None, "", "null", []):
+                return ""
             if isinstance(value, list):
                 value = ", ".join(str(v) for v in value)
-            return str(value).replace("_", " ")
+            return str(value).replace("_", " ").strip()
 
-        company_suffix = f" ({field('company')})" if lead_data.get("company") else ""
+        def _display(value: Any) -> str:
+            return _clean(value) or "—"
 
-        body = f"""A new lead just shared their contact details in the chatbot.
+        # Qualification score banding — a glance at the inbox shows how hot
+        # the lead is without opening the message.
+        try:
+            score = float(lead_data.get("qualification_score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
 
-Name: {field('name')}
-Email: {field('email')}
-Phone: {field('phone')}
-Company: {field('company')}
-Industry / business type: {field('business_type')}
-Requirement / pain point: {field('pain_point')}
-Goals: {field('goals')}
-Budget band: {field('budget_band')}
-Timeline: {field('timeline')}
-Decision maker: {field('decision_maker')}
-Service interest: {field('service_interest')}
-Qualification score: {field('qualification_score')}
+        if score >= 80:
+            score_band = "STRONG"
+        elif score >= 60:
+            score_band = "QUALIFIED"
+        elif score >= 40:
+            score_band = "WARM"
+        else:
+            score_band = "EARLY"
 
-Session: {session_id}"""
+        # Contact block. Only rows with content are rendered.
+        contact_pairs: List[Tuple[str, str]] = []
+        for label, key in (
+            ("Name", "name"),
+            ("Email", "email"),
+            ("Phone", "phone"),
+            ("Company", "company"),
+            ("Business", "business_type"),
+        ):
+            value = _clean(lead_data.get(key))
+            if value:
+                contact_pairs.append((label, value))
+        contact_block = (
+            "\n".join(f"  {label:<9} {value}" for label, value in contact_pairs)
+            or "  (no contact details captured)"
+        )
+
+        # Discovery block.
+        discovery_pairs: List[Tuple[str, str]] = []
+        for label, key in (
+            ("Goal", "goals"),
+            ("Current state", "current_state"),
+            ("Pain point", "pain_point"),
+            ("Constraints", "constraints"),
+            ("Budget band", "budget_band"),
+            ("Timeline", "timeline"),
+            ("Success criteria", "success_criteria"),
+        ):
+            value = _clean(lead_data.get(key))
+            if value:
+                discovery_pairs.append((label, value))
+        discovery_block = (
+            "\n".join(f"  {label:<15} {value}" for label, value in discovery_pairs)
+            or "  (no discovery details captured)"
+        )
+
+        # Qualification block. Score always shows; the other rows are hidden
+        # when empty.
+        qualification_pairs: List[Tuple[str, str]] = [
+            ("Score", f"{score:.0f} / 100  ({score_band})"),
+        ]
+        for label, key in (
+            ("Interested in", "service_interest"),
+            ("Decision maker", "decision_maker"),
+        ):
+            value = _clean(lead_data.get(key))
+            if value:
+                qualification_pairs.append((label, value))
+
+        session_url = (
+            f"{settings.site_base_url.rstrip('/')}/admin/sessions/{session_id}"
+        )
+        qualification_pairs.append(("Session", session_url))
+
+        qualification_block = "\n".join(
+            f"  {label:<15} {value}"
+            for label, value in qualification_pairs
+        )
+
+        # Optional transcript excerpt. The orchestrator can attach a
+        # `transcript_excerpt` key to `lead_data`; if present it renders below
+        # the next-step block, otherwise this section is skipped silently.
+        transcript_excerpt = _clean(lead_data.get("transcript_excerpt"))
+        transcript_section = ""
+        if transcript_excerpt:
+            transcript_section = (
+                "\n"
+                "─────  RECENT TRANSCRIPT  ─────\n"
+                f"{transcript_excerpt}\n"
+            )
+
+        visitor_name = _display(lead_data.get("name"))
+        visitor_company = _clean(lead_data.get("company"))
+
+        body = f"""A qualified prospect just finished a discovery chat on the site.
+
+─────  CONTACT  ─────
+{contact_block}
+
+─────  WHAT THEY TOLD US  ─────
+{discovery_block}
+
+─────  QUALIFICATION  ─────
+{qualification_block}
+
+─────  NEXT STEP  ─────
+Reply directly to this email to reach {visitor_name}.
+Open the session link above to read the full transcript.
+{transcript_section}"""
+
+        company_suffix = f" — {visitor_company}" if visitor_company else ""
+        subject = f"New lead: {visitor_name}{company_suffix}  ·  {score_band}"
 
         return await self.queue(
             to_email=to_email,
-            subject=f"New lead: {field('name')}{company_suffix}",
+            subject=subject,
             body=body,
             session_id=session_id,
             force_send=True,
@@ -348,16 +513,24 @@ Session: {session_id}"""
         session_id: str,
     ) -> EmailRecord:
         """Alert the account manager that a client conversation needs a human (PRD 7.7)."""
+        session_url = (
+            f"{settings.site_base_url.rstrip('/')}/admin/sessions/{session_id}"
+        )
         body = f"""A client conversation has been escalated from the support chat.
 
-Client: {client_name} ({client_company})
-Reason: {reason}
-Session: {session_id}
+─────  CLIENT  ─────
+  Name      {client_name}
+  Company   {client_company or '—'}
 
-Conversation summary:
+─────  REASON  ─────
+{reason}
+
+─────  CONVERSATION SUMMARY  ─────
 {transcript_summary}
 
-Please follow up with the client directly."""
+─────  NEXT STEP  ─────
+Follow up with the client directly.
+  Session   {session_url}"""
 
         return await self.queue(
             to_email=manager_email,
