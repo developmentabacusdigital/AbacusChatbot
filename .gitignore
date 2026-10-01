@@ -8,3 +8,8 @@ backend/data/
 .DS_Store
 
 .vercel
+
+# Node artifacts (widget is vanilla JS, no build step)
+node_modules/
+package-lock.json
+package.json
