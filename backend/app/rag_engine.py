@@ -34,6 +34,13 @@ PROMPT CONSTRUCTION CONTRACT:
   .format(). Retrieved text can contain braces; concatenation cannot raise
   KeyError or IndexError on them.
 
+SOURCE LINK CONTRACT:
+- The label under a public answer is chosen from the winning chunk's metadata.
+  Any chunk whose source_url is on the /all-services page — service_overview,
+  sub-services, individual service pages, all-services itself — gets the
+  generic label "Abacus Digital services", never the chunk's own raw title.
+  A crawler-derived title like "Services" or "Home" is not a useful label.
+
 NEGATIVE-FRAMED QUESTION HANDLING:
 - Questions like "what services do you NOT provide" invert to the positive
   service list, which is already in the KB. Retrieval often misses on these
@@ -545,11 +552,17 @@ class RAGEngine:
     def _pick_source_link(relevant: List[Dict[str, Any]]) -> Optional[Dict[str, str]]:
         """Choose the source to attribute a public answer to.
 
-        Prefers the highest-scoring chunk that carries a URL. When the winning
-        chunk is the full service overview, uses the generic label
-        "Abacus Digital services" instead of the chunk's own title — otherwise
-        a full-list answer gets attributed to whichever single service
-        happened to score highest, which is misleading.
+        Prefers the highest-scoring chunk that carries a URL. Any chunk whose
+        source_url is on the /all-services page — service_overview,
+        sub-services, individual service pages, all-services itself — gets the
+        generic label "Abacus Digital services" rather than the chunk's own
+        raw title. A crawler-derived title like "Services" or "Home" is not a
+        useful label, and a full-list answer attributed to whichever single
+        section happened to score highest is misleading.
+
+        Only when the winning chunk is from a genuinely different page (a
+        blog post, the contact page, the homepage) does the chunk's own
+        title get used.
         """
         for r in relevant:
             meta = r["metadata"] or {}
@@ -560,7 +573,11 @@ class RAGEngine:
             section = (meta.get("section") or "").lower()
             service = (meta.get("service") or "").lower()
 
-            if section == "service_overview" or service in ("all", "all-services"):
+            if (
+                section == "service_overview"
+                or service in ("all", "all-services")
+                or "/all-services" in url
+            ):
                 label = "Abacus Digital services"
             else:
                 label = meta.get("title") or "Learn more"
