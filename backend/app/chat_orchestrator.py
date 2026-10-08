@@ -88,7 +88,17 @@ FORBIDDEN-OPENER CONTRACT:
   "We'd love to ...") regardless of prompt rules, on multiple code paths. The fix is
   a deterministic post-processing guard, _strip_forbidden_openers(), applied to every
   visitor-visible LLM reply, on every path. Order matters: strip on plain text, then
-  enforce first person, then dedupe, then linkify, then the guardrails.
+  enforce first person, then strip KB leaks, then dedupe, then linkify, then the
+  guardrails.
+
+KB-LEAK CONTRACT:
+- The models narrate their own knowledge limits ("The provided evidence does not
+  contain...", "The provided information does not specify...") when the retrieved
+  context doesn't cover the question. The RAG prompt forbids this, but instruction
+  alone doesn't hold — the "here's what I know, and here's what I don't" pattern
+  is too natural. _strip_kb_leak() is the deterministic backstop: it strips whole
+  sentences that contain the forbidden phrases, on every path. If everything is
+  stripped, a short handoff replaces it.
 
 SESSION PERSISTENCE CONTRACT:
 - The sessions row must exist before any handler runs on the first turn, or the
@@ -117,6 +127,8 @@ from .config import (
     CONSENT_NOTICE, SYSTEM_PROMPT_BASE, TRANSCRIPT_SUMMARY_PROMPT,
     TITLE_GENERATION_PROMPT, settings,
     LINK, OFFICIAL_SERVICE_LINES,
+    _PRICING_ANSWER, _PRICING_QUESTION_MARKERS,
+    _IDENTITY_ANSWER, _IDENTITY_QUESTION_MARKERS, _POST_PRICING_YES_ANSWER,
 )
 from .intent_classifier import intent_classifier
 from .problem_state import ProblemStateEngine
@@ -448,16 +460,12 @@ _COMPANY_IDENTITY_ANSWER = (
     "digital presence."
 )
 _COMPANY_SERVICES_ANSWER = (
-    "We work across seven digital growth and technology areas:\n\n"
-    "- Web Design & Development\n"
-    "- AI & Automation\n"
-    "- Lead Generation & Performance Marketing\n"
-    "- Brand Identity\n"
-    "- Cybersecurity\n"
-    "- Engineering Services\n"
-    "- Social Media Marketing & Management\n\n"
-    "We also support broader software solutions and digital business "
-    "transformation where a project spans multiple capabilities."
+    "We work across seven areas — Web Design & Development, AI & Automation, "
+    "Engineering Services, Cybersecurity, Lead Generation & Performance "
+    "Marketing, Social Media Marketing & Management, and Brand Identity. "
+    "Most of our partnerships start in one area and grow into two or three, "
+    "because the work compounds when it sits under one partner. What are you "
+    "working on?"
 )
 _COMPANY_KNOWLEDGE_SUGGESTIONS: List[str] = [
     "Tell me about your services",
@@ -490,6 +498,43 @@ _FIRST_PERSON_REPLACEMENTS: Tuple[Tuple[str, str], ...] = (
     ("Abacus Digital is able to", "we're able to"),
     ("how Abacus Digital", "how we"),
     ("what Abacus Digital", "what we"),
+    ("their blog", "our blog"),
+    ("their team", "our team"),
+    ("their site", "our site"),
+    ("their services", "our services"),
+    ("their office", "our office"),
+    ("their offices", "our offices"),
+    ("they can help", "we can help"),
+    # Additional third-person slips the model produces during QA
+    ("Abacus Digital partners", "we partner"),
+    ("Abacus Digital builds", "we build"),
+    ("Abacus Digital designs", "we design"),
+    ("Abacus Digital works", "we work"),
+    ("Abacus Digital focuses", "we focus"),
+    ("Abacus Digital has", "we have"),
+    ("Abacus Digital does", "we do"),
+    ("Abacus Digital combines", "we combine"),
+    ("Abacus Digital specializes", "we specialize"),
+    ("Abacus Digital specialises", "we specialise"),
+    ("Abacus Digital serves", "we serve"),
+    # Capitalised variants — the model produces these at sentence starts
+    ("They provide", "We provide"),
+    ("They design", "We design"),
+    ("They build", "We build"),
+    ("They focus", "We focus"),
+    ("They work", "We work"),
+    ("They specialize", "We specialize"),
+    ("They specialise", "We specialise"),
+    ("They partner", "We partner"),
+    ("They combine", "We combine"),
+    ("They serve", "We serve"),
+    ("They're", "We're"),
+    ("They are", "We are"),
+    ("They don't", "We don't"),
+    ("They do not", "We do not"),
+    ("They can help", "We can help"),
+    ("They offer", "We offer"),
+    ("They have", "We have"),
 )
 _SENTENCE_START_WE_RE = re.compile(r"(?:(?<=[.!?]\s)|^)we(?=[\s'\u2019])")
 _SENTENCE_END_RE = re.compile(r"[.!?](?:\s|$)")
@@ -512,6 +557,86 @@ _SELF_INTRO_PROBES: Tuple[str, ...] = (
     "give me an introduction",
     "what do you do here",
     "who are you really",
+)
+
+# KB-leak phrases. The model produces these when the retrieved context
+# doesn't cover the question — "The provided evidence does not contain...",
+# "The provided information does not specify...". The RAG prompt forbids
+# them, but instruction alone doesn't hold. This is the deterministic
+# backstop.
+_KB_LEAK_PATTERNS: Tuple[str, ...] = (
+    # Original set
+    "the provided evidence",
+    "the provided information",
+    "the retrieved context",
+    "the retrieved information",
+    "the knowledge base does not",
+    "the knowledge base doesn't",
+    "the sources do not contain",
+    "the sources don't contain",
+    "the sources do not specify",
+    "my knowledge base",
+    "based on the provided",
+    "based on the retrieved",
+    "based on the evidence",
+    "based on the context",
+    "does not contain information",
+    "does not explicitly state",
+    "does not specify",
+    "is not mentioned in",
+    "is not specified in",
+    "the evidence does not",
+    "the evidence doesn't",
+    # Retrieval narration on the RAG path
+    "the retrieved evidence",
+    "the retrieved data",
+    "the retrieved documents",
+    "retrieved evidence",
+    "retrieved context",
+    "retrieved information",
+    "the context provided",
+    "the evidence provided",
+    "the information provided",
+    "the information retrieved",
+    "the documents provided",
+    "the sources provided",
+    "the search results",
+    "the search returned",
+    "the search found",
+    "i found the following",
+    "i was able to find",
+    "i was unable to find",
+    "i don't have information about",
+    "i do not have information about",
+    "i don't have specific information",
+    "i do not have specific information",
+    "no information about",
+    "no information on",
+    "there is no information",
+    "the knowledge base contains",
+    "the knowledge base includes",
+    # Negative-fact narration
+    "does not mention",
+    "do not mention",
+    "doesn't mention",
+    "does not include",
+    "do not include",
+    "doesn't include",
+    "does not state",
+    "do not state",
+    "does not cover",
+    "do not cover",
+    "does not address",
+    "do not address",
+    "is not present in",
+    "is absent from",
+    "cannot be found",
+    "can not be found",
+    "could not be found",
+    "was not found",
+    "were not found",
+    "not found in the",
+    "no mention of",
 )
 
 
@@ -593,6 +718,177 @@ class ChatOrchestrator:
         return stripped
 
     @staticmethod
+    def _compound_question_parts(message: str) -> List[str]:
+        """Split a multi-question visitor message into its constituent questions."""
+        if not message:
+            return []
+        text = message.strip()
+        parts = [p.strip() for p in text.split("?") if p.strip()]
+        if len(parts) >= 2:
+            return [p.lower() for p in parts]
+        lower = text.lower()
+        markers = ("what ", "why ", "how ", "which ", "who ", "when ", "where ",
+                   "can you ", "do you ", "does ")
+        positions = []
+        for mk in markers:
+            idx = lower.find(" and " + mk)
+            if idx >= 0:
+                positions.append(idx + 5)
+            idx = lower.find(" or " + mk)
+            if idx >= 0:
+                positions.append(idx + 4)
+            idx = lower.find(", " + mk)
+            if idx >= 0:
+                positions.append(idx + 2)
+        if len(positions) < 1:
+            return []
+        positions = sorted(set([0] + positions + [len(text)]))
+        chunks = []
+        for k in range(len(positions) - 1):
+            chunk = text[positions[k]:positions[k + 1]].strip(" ,;")
+            if chunk:
+                chunks.append(chunk.lower())
+        return chunks if len(chunks) >= 2 else []
+
+    @staticmethod
+    def _reply_covers_questions(reply: str, questions: List[str]) -> List[str]:
+        """Return questions whose content words do not appear in the reply."""
+        if not reply or not questions:
+            return list(questions)
+        reply_lower = reply.lower()
+        stop = frozenset(("what", "when", "where", "which", "while", "about",
+                          "there", "their", "these", "those", "would", "could",
+                          "should", "might", "think", "thing", "really", "please",
+                          "abacus", "digital", "doing", "going", "getting", "client",
+                          "clients", "company", "business"))
+        missing = []
+        for q in questions:
+            words = [w for w in re.findall(r"[a-z]{4,}", q) if w not in stop]
+            if not words:
+                continue
+            if not any(w in reply_lower for w in words):
+                missing.append(q)
+        return missing
+
+    @staticmethod
+    def _reply_has_shape(reply: str) -> bool:
+        """True when the reply has both a head (answer) and a tail (follow-through).
+
+        The head is the first sentence -- the answer to whatever was asked.
+        The tail is anything that follows: a related fact, a handoff, or a
+        question back to the visitor. A bare one-sentence fact with no
+        follow-through reads as a search result, not a consultant, and the
+        shape rule in SYSTEM_PROMPT_BASE forbids it.
+        """
+        if not reply:
+            return False
+        stripped = reply.strip()
+        if not stripped:
+            return False
+        sentences = re.split(r"(?<=[.!?])\s+", stripped)
+        sentences = [s for s in sentences if s.strip()]
+        if len(sentences) >= 2:
+            return True
+        one = sentences[0].lower()
+        if one.endswith("?"):
+            return True
+        for signal in (" but ", " so ", " - ", " happy to ", " if you ",
+                       " when you ", " want me to ", " can get "):
+            if signal in one:
+                return True
+        return False
+
+    @staticmethod
+    def _strip_asterisk_footnote(text: str) -> str:
+        """Remove any trailing *...* footnote line, one per line."""
+        if not text or "*" not in text:
+            return text
+        lines = text.split("\n")
+        kept = []
+        for line in lines:
+            s = line.strip()
+            if s.startswith("*") and s.endswith("*") and len(s) > 2 and s.count("*") == 2:
+                continue
+            kept.append(line)
+        return "\n".join(kept).rstrip() or text
+
+    @staticmethod
+    def _strip_kb_leak(text: str) -> str:
+        """Remove sentences that narrate the model's knowledge limits.
+
+        The RAG prompt forbids phrases like "the provided evidence" and
+        "does not specify", but the model still produces them when the
+        retrieved context genuinely doesn't cover the question — the
+        "here's what I know, and here's what I don't" pattern is too
+        natural to fully suppress via instruction alone. This is the
+        deterministic backstop.
+
+        Strips at the sentence level, not the phrase level, so the whole
+        "The provided evidence does not state X" sentence goes rather than
+        leaving a broken fragment. If stripping removes everything, falls
+        back to a short handoff reply.
+        """
+        if not text:
+            return text
+
+        sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+        kept: List[str] = []
+        for sentence in sentences:
+            lowered = sentence.lower()
+            if any(pattern in lowered for pattern in _KB_LEAK_PATTERNS):
+                continue
+            kept.append(sentence)
+
+        result = " ".join(kept).strip()
+        if not result:
+            result = (
+                "That's one for the team to answer properly — happy to get "
+                "you in front of someone who can help."
+            )
+        return result
+
+    @staticmethod
+    def _strip_duplicate_pricing_footnote(text: str) -> str:
+        """Remove a duplicated pricing-footnote line.
+
+        The prompt instructs the model to end a pricing-relevant sentence
+        with a single ``*`` so the widget footer can attach. The model
+        sometimes produces the inline ``*`` AND a trailing footnote line
+        (``*Pricing depends on scope...*`` or ``*Please note: ...*``) that
+        repeats the same disclaimer. Keep the first; drop any later
+        asterisk-wrapped sentence about pricing, scope, or discovery.
+        """
+        if not text or "*" not in text:
+            return text
+
+        markers = (
+            "pricing", "price", "cost", "scope", "discovery call",
+            "formal engagement", "commitments and guarantees",
+            "specific requirements",
+        )
+
+        # First split on sentence boundaries.
+        sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+
+        # Then, within each sentence, drop a trailing asterisk-wrapped
+        # footnote that repeats the inline-* disclaimer. The model writes
+        # these glued together ("scope.* *Pricing depends...*") so the
+        # sentence splitter alone never separates them.
+        cleaned: List[str] = []
+        footnote_pattern = re.compile(r"\s*\*([^*]+)\*\s*$")
+        for sentence in sentences:
+            stripped = sentence.rstrip()
+            match = footnote_pattern.search(stripped)
+            if match:
+                inner = match.group(1).strip().lower()
+                if any(m in inner for m in markers):
+                    stripped = stripped[: match.start()].rstrip()
+            if stripped:
+                cleaned.append(stripped)
+
+        result = " ".join(cleaned).strip()
+        return result or text
+    @staticmethod
     def _enforce_first_person(text: str) -> str:
         """Replace third-person references to Abacus Digital with first person."""
         if not text:
@@ -607,8 +903,20 @@ class ChatOrchestrator:
         return text
 
     def _polish_reply(self, text: str) -> str:
-        """Strip filler openers, then enforce first person. Plain text only."""
-        return self._enforce_first_person(self._strip_forbidden_openers(text))
+        """Strip filler openers, KB leaks, then enforce first person.
+
+        Order matters: openers first (they wrap the start of the reply),
+        then KB leaks (whole sentences), then first person (word-level
+        substitutions). Running the KB-leak strip after the opener strip
+        means a leaked sentence can't hide behind a stripped opener.
+        """
+        return self._enforce_first_person(
+            self._strip_kb_leak(
+                self._strip_duplicate_pricing_footnote(
+                    self._strip_forbidden_openers(text)
+                )
+            )
+        )
 
     # ------------------------------------------------------------------
     # Anti-repetition
@@ -1249,6 +1557,50 @@ class ChatOrchestrator:
         return any(p in text for p in recall_phrases)
 
     @staticmethod
+    def _looks_like_pricing_question(message: str) -> bool:
+        """True when the visitor is asking about cost or pricing."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _PRICING_QUESTION_MARKERS)
+
+    @staticmethod
+    def _looks_like_identity_question(message: str) -> bool:
+        """True when the visitor asks who we are or for our name."""
+        text = " ".join((message or "").lower().split()).strip(" ?!.,")
+        return any(m in text for m in _IDENTITY_QUESTION_MARKERS)
+
+    @staticmethod
+    def _last_assistant_was_pricing(state: ConversationState) -> bool:
+        """True when the previous assistant turn was the pricing answer."""
+        for m in reversed(state.messages):
+            if m.get("role") == "assistant":
+                return m.get("content", "").strip() == _PRICING_ANSWER.strip()
+            if m.get("role") == "user":
+                continue
+        return False
+
+    @staticmethod
+    def _is_affirmative(message: str) -> bool:
+        """True for a short yes-like reply."""
+        text = " ".join((message or "").lower().split()).strip(" ?!.,")
+        if not text or len(text.split()) > 4:
+            return False
+        first_token = text.split()[0]
+        full_matches = {
+            "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "correct",
+            "that works", "sounds good", "please", "please do", "yes please",
+            "go ahead", "let's do it", "lets do it", "of course",
+            "yes sure", "sure thing", "yeah sure", "sure yes",
+            "absolutely", "definitely", "sounds great", "let's go",
+        }
+        if text in full_matches:
+            return True
+        starters = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay",
+                    "correct", "absolutely", "definitely", "of", "please"}
+        if first_token in starters:
+            return True
+        return False
+
+    @staticmethod
     def _is_marketing_company_question(message: str) -> bool:
         text = " ".join((message or "").lower().split()).strip(" ?!.,")
         return any(p in text for p in _IS_MARKETING_COMPANY_PHRASES)
@@ -1495,10 +1847,7 @@ class ChatOrchestrator:
                 suggestions=[],
             )
 
-        # HARD SHORT-CIRCUIT: friendly self-intro requests. Warm LLM reply,
-        # not the meta-decline and not the canned greeting. If the LLM
-        # happens to repeat a recent reply, _regenerate_without_repetition
-        # re-prompts once with an explicit "say something different" ask.
+        # HARD SHORT-CIRCUIT: friendly self-intro requests.
         if self._looks_like_self_intro_request(request.message):
             await self._save_message(request.session_id, "user", request.message)
             state.messages.append({"role": "user", "content": request.message})
@@ -1551,6 +1900,75 @@ class ChatOrchestrator:
                 suggestions=[],
             )
 
+        # HARD SHORT-CIRCUIT: pricing questions never reach RAG.
+        if self._looks_like_pricing_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_PRICING_ANSWER,
+                intent="general",
+                model_used="pricing_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _PRICING_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_PRICING_ANSWER,
+                intent="general",
+                suggestions=["Book a call", "See our services", "Tell me about AI"],
+            )
+
+        # HARD SHORT-CIRCUIT: identity / "who are you" / "what's your name".
+        if self._looks_like_identity_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_IDENTITY_ANSWER,
+                intent="general",
+                model_used="identity_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _IDENTITY_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_IDENTITY_ANSWER,
+                intent="general",
+                suggestions=[],
+            )
+
+        # HARD SHORT-CIRCUIT: yes after the pricing answer — collect the email.
+        if self._is_affirmative(request.message) and self._last_assistant_was_pricing(state):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_POST_PRICING_YES_ANSWER,
+                intent="booking",
+                model_used="post_pricing_yes",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _POST_PRICING_YES_ANSWER})
+            state.message_count += 1
+            state.booking_email_pending = True
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_POST_PRICING_YES_ANSWER,
+                intent="booking",
+                suggestions=[],
+            )
         # HARD SHORT-CIRCUIT: name-recall questions.
         if self._looks_like_name_recall_question(request.message):
             await self._save_message(request.session_id, "user", request.message)
@@ -1957,12 +2375,88 @@ class ChatOrchestrator:
             state.email_capture_pending = True
 
         # Order matters: strip filler on plain text, enforce first person,
-        # THEN dedupe (so the LLM gets one more chance if it repeated),
-        # THEN linkify, THEN the guardrails.
+        # THEN strip KB leaks, THEN dedupe, THEN linkify, THEN the guardrails.
         response_data["message"] = self._strip_forbidden_openers(response_data["message"])
         response_data["message"] = self._enforce_first_person(response_data["message"])
+        response_data["message"] = self._strip_kb_leak(response_data["message"])
+        response_data["message"] = self._strip_asterisk_footnote(response_data["message"])
+        response_data["message"] = self._strip_duplicate_pricing_footnote(response_data["message"])
 
-        # Anti-repetition: only for LLM-authored turns. Deterministic templates
+        # Shape guard: the reply must have a head (answer) and a tail
+        # (follow-through). If it's a bare one-sentence fact, regenerate
+        # once with an explicit instruction to add the tail.
+        _model_used_shape = response_data.get("model_used") or ""
+        if (
+            _model_used_shape not in ("template", "", "static_company_knowledge",
+                                       "meta_decline", "positioning_answer",
+                                       "name_recall", "email_saved_ack",
+                                       "email_refusal_ack")
+            and not self._reply_has_shape(response_data["message"])
+        ):
+            shape_instruction = (
+                "Your reply answered the question but had no follow-through. "
+                "Rewrite it with one more sentence: either a related fact about "
+                "Abacus Digital, an offer to hand off to the team, or a question "
+                "back that moves the conversation forward. Keep the answer as the "
+                "first sentence. First person only. 2-3 sentences total."
+            )
+            try:
+                shape_result = await llm_router.generate(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": SYSTEM_PROMPT_BASE + "\n\n" + shape_instruction,
+                        },
+                        *state.messages[-6:],
+                        {"role": "user", "content": request.message},
+                    ],
+                    task_type="general",
+                    temperature=0.6,
+                    max_tokens=250,
+                )
+                shaped = self._polish_reply(
+                    (shape_result.get("content") or "").strip()
+                )
+                if shaped and self._reply_has_shape(shaped):
+                    response_data["message"] = shaped
+            except Exception:
+                logger.exception("Shape-guard regen failed")
+
+
+        # Compound-question guard: if the visitor asked multiple questions
+        # and the reply only addressed some, regenerate once with the missed
+        # questions named. One clause per question keeps the reply tight.
+        _compound_qs = self._compound_question_parts(request.message)
+        if len(_compound_qs) >= 2:
+            _missing = self._reply_covers_questions(response_data["message"], _compound_qs)
+            if _missing:
+                _compound_instruction = (
+                    "The visitor asked more than one question. Your previous reply "
+                    "did not address all of them. Rewrite it so each of the "
+                    "following is covered in one clause or sentence, no more: "
+                    + " | ".join(_missing)
+                    + ". Keep the same shape (head + tail). Keep the whole reply "
+                    "to 3-5 sentences. First person. No filler."
+                )
+                try:
+                    _compound_result = await llm_router.generate(
+                        messages=[
+                            {"role": "system", "content": SYSTEM_PROMPT_BASE + "\n\n" + _compound_instruction},
+                            *state.messages[-6:],
+                            {"role": "user", "content": request.message},
+                        ],
+                        task_type="general",
+                        temperature=0.5,
+                        max_tokens=400,
+                    )
+                    _compound_candidate = self._polish_reply(
+                        (_compound_result.get("content") or "").strip()
+                    )
+                    if _compound_candidate and not self._reply_covers_questions(_compound_candidate, _compound_qs):
+                        response_data["message"] = _compound_candidate
+                except Exception:
+                    logger.exception("Compound-question regen failed")
+
         # (company knowledge, meta, positioning, name recall) are idempotent by
         # design and shouldn't be regenerated.
         _model_used_after = response_data.get("model_used") or ""
@@ -2640,7 +3134,13 @@ class ChatOrchestrator:
                 "or their website. Do NOT ask them about their business. "
                 "Do NOT offer to return to a previous topic. Do NOT append "
                 "a follow-up question about Abacus. If they want to come "
-                "back to the project, they will. Just answer what they asked."
+                "back to the project, they will. Just answer what they asked.\n\n"
+                "If — and only if — your answer naturally touches on us, "
+                "our services, or how we work, lead with the partnership: "
+                "we work alongside the team, we commit to the outcome, we "
+                "stay accountable over months, not weeks. Never end on "
+                "'launch' or 'delivery' as the payoff — the payoff is the "
+                "partnership."
             )
         messages = [{
             "role": "system",
@@ -2854,3 +3354,6 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
+
+
+
