@@ -128,6 +128,7 @@ from .config import (
     TITLE_GENERATION_PROMPT, settings,
     LINK, OFFICIAL_SERVICE_LINES,
     _PRICING_ANSWER, _PRICING_QUESTION_MARKERS,
+    _STARTUP_STAGE_ANSWER, _STARTUP_STAGE_MARKERS,
     _CUSTOM_SOFTWARE_ANSWER, _CUSTOM_SOFTWARE_MARKERS,
     _INTERNAL_PROBE_DECLINE,
     _CLIENT_URGENT_ANSWER, _CLIENT_URGENT_MARKERS,
@@ -1809,6 +1810,11 @@ class ChatOrchestrator:
         text = " ".join((message or "").lower().split())
         return any(m in text for m in _CUSTOM_SOFTWARE_MARKERS)
     @staticmethod
+    def _looks_like_startup_stage_question(message: str) -> bool:
+        """True when the visitor asks whether we work with startups or established businesses."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _STARTUP_STAGE_MARKERS)
+    @staticmethod
     def _is_marketing_company_question(message: str) -> bool:
         text = " ".join((message or "").lower().split()).strip(" ?!.,")
         return any(p in text for p in _IS_MARKETING_COMPANY_PHRASES)
@@ -2150,6 +2156,28 @@ class ChatOrchestrator:
                 session_id=request.session_id,
                 message=linkify_services(_CLIENT_URGENT_ANSWER),
                 intent="client_support",
+                suggestions=[],
+            )
+        # HARD SHORT-CIRCUIT: startup vs established.
+        if self._looks_like_startup_stage_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_STARTUP_STAGE_ANSWER,
+                intent="general",
+                model_used="startup_stage_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _STARTUP_STAGE_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_STARTUP_STAGE_ANSWER,
+                intent="general",
                 suggestions=[],
             )
         # HARD SHORT-CIRCUIT: pricing questions never reach RAG.
@@ -3609,6 +3637,7 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
+
 
 
 

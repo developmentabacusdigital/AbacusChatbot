@@ -650,6 +650,25 @@ _CUSTOM_SOFTWARE_MARKERS: tuple = (
     "custom tools",
     "kind of softwar",
 )
+_STARTUP_STAGE_ANSWER = (
+    "We work with businesses at every stage — from early-stage startups "
+    "through to established SMBs. What matters more than stage is whether "
+    "you want a partner for the long term, not just a one-off vendor. "
+    "Where are you in your growth right now?"
+)
+
+_STARTUP_STAGE_MARKERS: tuple = (
+    "work with startups",
+    "work with start-ups",
+    "startups or",
+    "start-ups or",
+    "startup or established",
+    "startups and established",
+    "only established",
+    "work with early stage",
+    "work with early-stage",
+    "work with new businesses",
+)
 _PRICING_ANSWER = (
     "Good question — we don't quote a website blind, because scope drives "
     "the number. Pages, integrations, copy, and the systems behind it all "
@@ -1074,6 +1093,7 @@ TITLE_GENERATION_PROMPT = (
 # Global settings instance
 # ---------------------------------------------------------------------------
 settings = Settings()
+
 
 
 
