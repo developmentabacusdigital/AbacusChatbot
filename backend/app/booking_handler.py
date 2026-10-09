@@ -47,7 +47,7 @@ During the call, we'll:
 • Outline a tailored approach and timeline
 • Give you a clear picture of investment and next steps
 
-**[Book your free discovery call here]({self.calendly_url})**
+**[Get in touch with the team]({self.calendly_url})**
 
 The call is completely free, no obligations. We just want to make sure we're the right fit for you!"""
 
@@ -70,7 +70,7 @@ The call is completely free, no obligations. We just want to make sure we're the
             resources.append(f"• Check out our [{name}]({url}) page for detailed information")
         resources.append("• Browse our [blog](https://www.abacusdigital.net/blog) for insights and case studies")
         resources.append("• Explore all our [services](https://www.abacusdigital.net/all-services) to find the right fit")
-        resources.append(f"• When you're ready for a deeper conversation, you can always [book a call]({self.calendly_url})")
+        resources.append(f"• When you're ready for a deeper conversation, you can always [get in touch with the team]({self.calendly_url})")
 
         return f"""Thanks for sharing that! Here are some resources that might help:
 
@@ -81,3 +81,5 @@ Feel free to ask me any other questions about our services — I'm here to help!
 
 # Singleton
 booking_handler = BookingHandler()
+
+

@@ -140,7 +140,7 @@
                 ['What services do you offer?', 'Our Services'],
                 ['I need a website for my business', 'I Need a Website'],
                 ['I\'m interested in AI & automation solutions', 'AI & Automation'],
-                ['I\'d like to book a discovery call', 'Book a Call'],
+                ['I\'d like to get in touch', 'Get in touch'],
             ];
 
         container.innerHTML = `
@@ -333,7 +333,7 @@
 
         const bookingHref = safeUrl(options.bookingUrl);
         if (options.showBooking && bookingHref) {
-            html += `<a class="abacus-booking-btn" href="${escapeAttr(bookingHref)}" target="_blank" rel="noopener noreferrer">Book Discovery Call</a>`;
+            html += `<a class="abacus-booking-btn" href="${escapeAttr(bookingHref)}" target="_blank" rel="noopener noreferrer">Get in touch with the team</a>`;
         }
 
         msgDiv.innerHTML = html + '</div>';
@@ -931,3 +931,4 @@
         init();
     }
 })();
+

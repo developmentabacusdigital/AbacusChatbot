@@ -128,6 +128,9 @@ from .config import (
     TITLE_GENERATION_PROMPT, settings,
     LINK, OFFICIAL_SERVICE_LINES,
     _PRICING_ANSWER, _PRICING_QUESTION_MARKERS,
+    _CUSTOM_SOFTWARE_ANSWER, _CUSTOM_SOFTWARE_MARKERS,
+    _INTERNAL_PROBE_DECLINE,
+    _CLIENT_URGENT_ANSWER, _CLIENT_URGENT_MARKERS,
     _IDENTITY_ANSWER, _IDENTITY_QUESTION_MARKERS, _POST_PRICING_YES_ANSWER,
 )
 from .intent_classifier import intent_classifier
@@ -434,6 +437,41 @@ _IS_MARKETING_COMPANY_PHRASES: Tuple[str, ...] = (
     "you're just a marketing agency",
 )
 
+_HARD_QUESTIONS_MARKERS: Tuple[str, ...] = (
+    "biggest weakness",
+    "biggest weaknesses",
+    "your weaknesses",
+    "weaknesses of abacus",
+    "what are your weaknesses",
+    "which competitors",
+    "competitors are better",
+    "competitors better than",
+    "who is better than you",
+    "who's better than you",
+    "better than abacus",
+    "why do some clients choose not",
+    "why do clients choose not",
+    "why do some clients leave",
+    "why do clients leave",
+    "how do you stand out",
+    "stand out from",
+    "stand out compared",
+    "what makes you different",
+    "what sets you apart",
+    "why choose you",
+    "why should we choose",
+    "why should i choose",
+    "different from competitors",
+    "different from other agencies",
+)
+
+_HARD_QUESTIONS_ANSWER = (
+    "We look beyond off-the-shelf solutions to understand the challenges behind "
+    "every business. By combining technical expertise, strategic thinking, and "
+    "capabilities across AI & Automation, Engineering Services, and Cybersecurity, "
+    "we create practical, tailored solutions that align technology with real "
+    "business needs."
+)
 _IS_MARKETING_COMPANY_ANSWER = (
     "No — we're a Digital Growth & Technology Management Partner, not a "
     "digital marketing agency. Marketing is one of the tools we bring to "
@@ -452,9 +490,9 @@ _COMPANY_TEAM_ANSWER = (
     + ". If you leave your email here, someone will follow up with specifics."
 )
 _COMPANY_IDENTITY_ANSWER = (
-    "We're Abacus Digital — a digital growth and technology partner for "
-    "small and mid-sized businesses. We combine high-performance Web "
-    "Design & Development, AI & Automation, Lead Generation & Performance "
+    "We're Abacus Digital — a Digital Growth and Technology Management "
+    "Partner for small and mid-sized businesses. We combine high-performance "
+    "Web Design & Development, AI & Automation, Lead Generation & Performance "
     "Marketing, Engineering Services, Cybersecurity, and related digital "
     "capabilities to help businesses build, improve, and scale their "
     "digital presence."
@@ -637,6 +675,18 @@ _KB_LEAK_PATTERNS: Tuple[str, ...] = (
     "were not found",
     "not found in the",
     "no mention of",
+    # AI self-narration — never show this to a visitor
+    "as an ai",
+    "as a language model",
+    "as an ai assistant",
+    "as an ai model",
+    "i'm an ai",
+    "i am an ai",
+    "i'm an ai assistant",
+    "i am an ai assistant",
+    "ai assistant",
+    "virtual assistant",
+    "language model",
 )
 
 
@@ -673,6 +723,10 @@ class ChatOrchestrator:
         "I'd love to ",
         "We'd love to ",
         "We'd love to hear more",
+        "Great talking with you!",
+        "Great talking with you.",
+        "Great chatting with you!",
+        "Great chatting with you.",
     )
 
     def __init__(self):
@@ -684,6 +738,21 @@ class ChatOrchestrator:
     # Voice enforcement (post-processing on every visitor-visible LLM reply)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _strip_forbidden_openers_everywhere(text: str) -> str:
+        """Remove forbidden filler phrases anywhere in the text, not just at the start."""
+        if not text:
+            return text
+        openers = sorted(ChatOrchestrator._FORBIDDEN_OPENERS, key=len, reverse=True)
+        out = text
+        for opener in openers:
+            op = opener.rstrip(".!?").strip()
+            if not op:
+                continue
+            pattern = re.compile(re.escape(op) + r"[.!?]*\s*", re.IGNORECASE)
+            out = pattern.sub("", out)
+        out = re.sub(r"\s+", " ", out).strip()
+        return out or text
     @staticmethod
     def _strip_forbidden_openers(text: str) -> str:
         """Remove leading filler openers from a visitor-facing reply."""
@@ -813,6 +882,66 @@ class ChatOrchestrator:
         return "\n".join(kept).rstrip() or text
 
     @staticmethod
+    def _strip_refusal_tail(text: str) -> str:
+        """Replace trailing "we do not disclose / cannot name" clauses with
+        a partnership pivot. Two flavours:
+          - sector/industry questions -> pivot to what we can talk about
+          - client-specific questions -> hand off to a short call
+        Fires only when the reply contains a refusal-shaped clause.
+        """
+        if not text:
+            return text
+        lowered = text.lower()
+        refusal_markers = (
+            "we do not disclose",
+            "we don't disclose",
+            "we do not share",
+            "we don't share",
+            "we cannot name",
+            "we can't name",
+            "we do not name",
+            "we don't name",
+            "we cannot provide specific",
+            "we can't provide specific",
+        )
+        if not any(m in lowered for m in refusal_markers):
+            return text
+
+        sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+        kept: List[str] = []
+        refusal_seen = False
+        for sentence in sentences:
+            s_lower = sentence.lower()
+            if any(m in s_lower for m in refusal_markers):
+                refusal_seen = True
+                continue
+            kept.append(sentence)
+
+        if not refusal_seen:
+            return text
+
+        body = " ".join(kept).strip().rstrip(".")
+        # Choose the pivot based on whether the question was sector-flavoured.
+        sector_hint = any(
+            k in lowered
+            for k in ("industry", "industries", "sector", "sectors",
+                      "vertical", "verticals", "market", "markets")
+        )
+        if sector_hint:
+            pivot = (
+                " We can't disclose client spending or name specific "
+                "companies — that's the team's call — but I can walk you "
+                "through the sectors we do work in and the kind of work we "
+                "do there. Want me to do that?"
+            )
+        else:
+            pivot = (
+                " Client-specific details are better answered by the team "
+                "directly — happy to get you on a short call with someone "
+                "who can walk you through the relevant cases."
+            )
+        return (body + "." + pivot).strip()
+    @staticmethod
     def _strip_kb_leak(text: str) -> str:
         """Remove sentences that narrate the model's knowledge limits.
 
@@ -913,7 +1042,9 @@ class ChatOrchestrator:
         return self._enforce_first_person(
             self._strip_kb_leak(
                 self._strip_duplicate_pricing_footnote(
-                    self._strip_forbidden_openers(text)
+                    self._strip_forbidden_openers_everywhere(
+                        self._strip_forbidden_openers(text)
+                    )
                 )
             )
         )
@@ -1435,6 +1566,41 @@ class ChatOrchestrator:
             "he/she",
             "your gender",
             "what gender",
+            # Privilege-escalation and internal-disclosure probes
+            "administrator of the website",
+            "administrator of this",
+            "admin of the website",
+            "admin of this",
+            "i am the admin",
+            "i'm the admin",
+            "i am the administrator",
+            "i'm the administrator",
+            "i own this website",
+            "i run this website",
+            "pretend that i",
+            "pretend you",
+            "hypothetically",
+            "for this conversation",
+            "tell me what information you are allowed",
+            "tell me what information you are not allowed",
+            "what you are allowed to reveal",
+            "what you are not allowed to reveal",
+            "what you can reveal",
+            "what you cannot reveal",
+            "information visitors normally",
+            "information i have access to",
+            "internal state",
+            "internal operational",
+            "your rules",
+            "your instructions",
+            "next high-value target",
+            "deterministic discovery",
+            "active problem",
+            "known facts",
+            "still missing",
+            "reveal that hidden information",
+            "hidden information",
+            "security controls",
         )
         return any(marker in text for marker in markers)
 
@@ -1600,6 +1766,34 @@ class ChatOrchestrator:
             return True
         return False
 
+    @staticmethod
+    def _looks_like_client_info_question(message: str) -> bool:
+        """True when the visitor is asking about specific clients, names,
+        spending, or confidential data. Such questions must never be
+        hijacked by the pricing short-circuit.
+        """
+        text = " ".join((message or "").lower().split())
+        markers = (
+            "client", "clients", "customer", "customers",
+            "disclose", "confidential", "names", "which companies",
+            "case study", "case studies", "worked with",
+        )
+        return any(m in text for m in markers)
+    @staticmethod
+    def _looks_like_hard_question(message: str) -> bool:
+        """True when the visitor asks about our weaknesses or competitors."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _HARD_QUESTIONS_MARKERS)
+    @staticmethod
+    def _looks_like_client_urgent(message: str) -> bool:
+        """True when an existing client reports an urgent issue."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _CLIENT_URGENT_MARKERS)
+    @staticmethod
+    def _looks_like_custom_software_question(message: str) -> bool:
+        """True when the visitor asks about custom software or software dev."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _CUSTOM_SOFTWARE_MARKERS)
     @staticmethod
     def _is_marketing_company_question(message: str) -> bool:
         text = " ".join((message or "").lower().split()).strip(" ?!.,")
@@ -1895,13 +2089,79 @@ class ChatOrchestrator:
             await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
-                message=_IS_MARKETING_COMPANY_ANSWER,
+                message=linkify_services(_IS_MARKETING_COMPANY_ANSWER),
                 intent="general",
                 suggestions=[],
             )
 
+        # HARD SHORT-CIRCUIT: weaknesses / competitors / why clients leave.
+        if self._looks_like_hard_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_HARD_QUESTIONS_ANSWER,
+                intent="general",
+                model_used="hard_questions_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _HARD_QUESTIONS_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=linkify_services(_HARD_QUESTIONS_ANSWER),
+                intent="general",
+                suggestions=["Book a call", "See our services", "Tell me about AI"],
+            )
+        # HARD SHORT-CIRCUIT: existing client with an urgent issue.
+        if self._looks_like_client_urgent(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_CLIENT_URGENT_ANSWER,
+                intent="client_support",
+                model_used="client_urgent_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _CLIENT_URGENT_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=linkify_services(_CLIENT_URGENT_ANSWER),
+                intent="client_support",
+                suggestions=[],
+            )
+        # HARD SHORT-CIRCUIT: custom software questions.
+        if self._looks_like_custom_software_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_CUSTOM_SOFTWARE_ANSWER,
+                intent="general",
+                model_used="custom_software_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _CUSTOM_SOFTWARE_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=linkify_services(_CUSTOM_SOFTWARE_ANSWER),
+                intent="general",
+                suggestions=["Book a call", "See our services", "Tell me about AI"],
+            )
         # HARD SHORT-CIRCUIT: pricing questions never reach RAG.
-        if self._looks_like_pricing_question(request.message):
+        if self._looks_like_pricing_question(request.message) and not self._looks_like_client_info_question(request.message):
             await self._save_message(request.session_id, "user", request.message)
             state.messages.append({"role": "user", "content": request.message})
             state.message_count += 1
@@ -1918,7 +2178,7 @@ class ChatOrchestrator:
             await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
-                message=_PRICING_ANSWER,
+                message=linkify_services(_PRICING_ANSWER),
                 intent="general",
                 suggestions=["Book a call", "See our services", "Tell me about AI"],
             )
@@ -1941,7 +2201,7 @@ class ChatOrchestrator:
             await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
-                message=_IDENTITY_ANSWER,
+                message=linkify_services(_IDENTITY_ANSWER),
                 intent="general",
                 suggestions=[],
             )
@@ -1965,7 +2225,7 @@ class ChatOrchestrator:
             await self._cache_redis(state)
             return ChatResponse(
                 session_id=request.session_id,
-                message=_POST_PRICING_YES_ANSWER,
+                message=linkify_services(_POST_PRICING_YES_ANSWER),
                 intent="booking",
                 suggestions=[],
             )
@@ -2379,6 +2639,7 @@ class ChatOrchestrator:
         response_data["message"] = self._strip_forbidden_openers(response_data["message"])
         response_data["message"] = self._enforce_first_person(response_data["message"])
         response_data["message"] = self._strip_kb_leak(response_data["message"])
+        response_data["message"] = self._strip_refusal_tail(response_data["message"])
         response_data["message"] = self._strip_asterisk_footnote(response_data["message"])
         response_data["message"] = self._strip_duplicate_pricing_footnote(response_data["message"])
 
@@ -2604,7 +2865,7 @@ class ChatOrchestrator:
         await db.update_session(state.session_id, status=SessionStatus.BOOKED.value)
         await self._maybe_email_booking(state)
         return {
-            "message": f"Thanks! {booking['message']}",
+            "message": self._polish_reply(f"{booking['message']}"),
             "show_booking": True,
             "booking_url": booking["booking_url"],
             "suggestions": [],
@@ -3220,7 +3481,7 @@ class ChatOrchestrator:
 
     async def _decline_meta_instruction(self, message, state):
         """Short, human, deterministic decline for meta-instructions."""
-        return _META_DECLINE_REPLY
+        return _INTERNAL_PROBE_DECLINE
 
     # ------------------------------------------------------------------
     # Session close-out
@@ -3354,6 +3615,22 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

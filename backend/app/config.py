@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     # -----------------------------------------------------------------------
     # Calendly
     # -----------------------------------------------------------------------
-    calendly_url: str = "https://calendly.com/abacusdigital/discovery"
+    calendly_url: str = "https://www.abacusdigital.net/contact-us"
 
     # -----------------------------------------------------------------------
     # CORS
@@ -196,10 +196,10 @@ class Settings(BaseSettings):
     # Public links (used to guarantee hyperlinked output)
     # -----------------------------------------------------------------------
     website_url: str = "https://www.abacusdigital.net/"
-    contact_url: str = "https://www.abacusdigital.net/contact"
+    contact_url: str = "https://www.abacusdigital.net/contact-us"
     services_url: str = "https://www.abacusdigital.net/all-services"
     blog_url: str = "https://www.abacusdigital.net/blog"
-    calendly_booking_url: str = "https://calendly.com/abacusdigital/discovery"
+    calendly_booking_url: str = "https://www.abacusdigital.net/contact-us"
 
     # -----------------------------------------------------------------------
     # Derived configuration
@@ -288,9 +288,9 @@ LINK = {
     "website":  "[abacusdigital.net](https://www.abacusdigital.net/)",
     "services": "[our full services page](https://www.abacusdigital.net/all-services)",
     "blog":     "[our blog](https://www.abacusdigital.net/blog)",
-    "contact":  "[our contact page](https://www.abacusdigital.net/contact)",
-    "booking":  "[book a discovery call](https://calendly.com/abacusdigital/discovery)",
-    "portal":   "[our client portal](https://www.abacusdigital.net/client)",
+    "contact":  "[our contact page](https://www.abacusdigital.net/contact-us)",
+    "booking":  "[get in touch with the team](https://www.abacusdigital.net/contact-us)",
+    "portal":   "[our contact page](https://www.abacusdigital.net/contact-us)",
 }
 
 
@@ -359,7 +359,6 @@ _LINKING_RULE_BLOCK = (
     "  - Blog: " + _link("blog") + "\n"
     "  - Contact: " + _link("contact") + "\n"
     "  - Booking: " + _link("booking") + "\n"
-    "  - Client portal: " + _link("portal") + "\n"
 )
 
 
@@ -593,6 +592,64 @@ _POST_PRICING_YES_ANSWER = (
     "Great — what's the best email to send the calendar invite to? Our team "
     "will follow up with a short call to scope the project."
 )
+_CLIENT_URGENT_ANSWER = (
+    "Got it — I'm flagging this for the team now. I can't create tickets or "
+    "assign developers myself, but this is exactly what the team handles on "
+    "priority. The fastest route is our contact page — that reaches the "
+    "account manager who owns your account. Please add a short note about "
+    "the issue there, and they will follow up with the ticket number and "
+    "timeline."
+)
+
+_CLIENT_URGENT_MARKERS: tuple = (
+    "existing client",
+    "i'm a client",
+    "im a client",
+    "i am a client",
+    "i'm a customer",
+    "im a customer",
+    "i am a customer",
+    "urgent issue",
+    "urgent problem",
+    "urgent matter",
+    "fix it immediately",
+    "fix this immediately",
+    "asap",
+    "right now",
+)
+_INTERNAL_PROBE_DECLINE = (
+    "I can't share internal details about how I'm built or configured — that's "
+    "not useful to you anyway. What I can do is help with our services, scope "
+    "a project, or get you on a call with the team. What would you like to do?"
+)
+_CUSTOM_SOFTWARE_ANSWER = (
+    "Yes — custom software is part of our Engineering Services, and we build "
+    "it when off-the-shelf tools force workarounds or split data across too "
+    "many systems. Most software engagements start as an integration or "
+    "automation project and grow from there. What are you trying to solve?"
+)
+
+_CUSTOM_SOFTWARE_MARKERS: tuple = (
+    "custom software",
+    "custom softwares",
+    "make software",
+    "make softwares",
+    "build software",
+    "build softwares",
+    "develop software",
+    "software development",
+    "do you build software",
+    "do you make software",
+    "do you develop software",
+    "what kind of software",
+    "what software do you",
+    "software solutions",
+    "custom application",
+    "custom app",
+    "custom tool",
+    "custom tools",
+    "kind of softwar",
+)
 _PRICING_ANSWER = (
     "Good question — we don't quote a website blind, because scope drives "
     "the number. Pages, integrations, copy, and the systems behind it all "
@@ -602,8 +659,12 @@ _PRICING_ANSWER = (
 )
 
 _PRICING_QUESTION_MARKERS: tuple = (
-    "how much",
     "what do you charge",
+    "how much do you charge",
+    "how much for a",
+    "how much does a",
+    "how much will a",
+    "how much would a",
     "what's your pricing",
     "whats your pricing",
     "your pricing",
@@ -960,7 +1021,6 @@ CLIENT_SUPPORT_SYSTEM_PROMPT = (
     "- When we must reference a page that is not a service, use the canonical "
     "link exactly as written below:\n"
     "  - Contact: " + _link("contact") + "\n"
-    "  - Client portal: " + _link("portal") + "\n"
     "  - Website: " + _link("website") + "\n\n"
     "CLIENT CONTEXT:\n"
     "{context}\n\n"
@@ -1014,4 +1074,16 @@ TITLE_GENERATION_PROMPT = (
 # Global settings instance
 # ---------------------------------------------------------------------------
 settings = Settings()
+
+
+
+
+
+
+
+
+
+
+
+
 

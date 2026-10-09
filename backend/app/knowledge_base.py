@@ -505,111 +505,55 @@ def get_service_url(service_name: str) -> Optional[str]:
 
 
 def linkify_services(text: str) -> str:
-    """Wrap the first occurrence of each service name in a markdown hyperlink.
-
-    Handles all seven official service lines plus common conversational aliases
-    ("Web Design", "Lead Generation", "Social Media", etc.).
-
-    Key behaviours:
-    - The longest alias wins. "Social Media Marketing & Management" is matched
-      before "Social Media Marketing".
-    - The first occurrence of a service is linked. Later occurrences stay
-      plain text.
-    - Text inside markdown links or code spans is skipped.
-    - INSERTED links are also skipped on subsequent passes. Otherwise
-      "Social Media Marketing" would match inside the freshly-inserted
-      "[Social Media Marketing & Management](url)" and nest another link.
-    - Whitespace is collapsed first, so a service name split across lines
-      still matches as a unit.
-    """
+    """Wrap the first occurrence of each service name in a markdown hyperlink."""
     if not text:
         return text
 
-    text = re.sub(r"\s+", " ", text)
-
     service_aliases = {
-        "Web Design & Development": [
-            "Web Design & Development",
-            "Web Design",
-            "Website Design",
-            "Web Development",
-            "Website Development",
-        ],
-        "AI & Automation": [
-            "AI & Automation",
-            "AI Automation",
-        ],
-        "Engineering Services": [
-            "Engineering Services",
-            "Engineering Solutions",
-        ],
-        "Cybersecurity": [
-            "Cybersecurity",
-            "Cyber Security",
-        ],
-        "Lead Generation & Performance Marketing": [
-            "Lead Generation & Performance Marketing",
-            "Lead Generation",
-            "Performance Marketing",
-        ],
-        "Social Media Marketing & Management": [
-            "Social Media Marketing & Management",
-            "Social Media Marketing",
-            "Social Media Management",
-            "Social Media",
-        ],
-        "Brand Identity": [
-            "Brand Identity",
-            "Branding",
-        ],
+        "Web Design & Development": ["Web Design & Development", "Web Design", "Website Design", "Web Development", "Website Development"],
+        "AI & Automation": ["AI & Automation", "AI Automation", "AI and Automation"],
+        "Engineering Services": ["Engineering Services", "Engineering Solutions"],
+        "Cybersecurity": ["Cybersecurity", "Cyber Security"],
+        "Lead Generation & Performance Marketing": ["Lead Generation & Performance Marketing", "Lead Generation", "Performance Marketing", "Digital Marketing"],
+        "Social Media Marketing & Management": ["Social Media Marketing & Management", "Social Media Marketing", "Social Media Management", "Social Media"],
+        "Brand Identity": ["Brand Identity", "Branding"],
     }
 
-    replacements = []
+    alias_to_canonical = {}
     for canonical, aliases in service_aliases.items():
+        for alias in aliases:
+            alias_to_canonical[alias.lower()] = canonical
+
+    all_aliases = sorted(alias_to_canonical.keys(), key=len, reverse=True)
+    if not all_aliases:
+        return text
+    # No pre-collapse of whitespace, no \\s+ substitution. Plain alternation.
+    pattern = re.compile(
+        r"(?<![\w\]\)])(" + "|".join(re.escape(a) for a in all_aliases) + r")(?![\w\[\(])",
+        flags=re.IGNORECASE,
+    )
+
+    # Protect existing markdown links and code spans (positions in the ORIGINAL text).
+    protected_spans = [m.span() for m in re.finditer(r"\[[^\]]*\]\([^)]*\)|`[^`]*`", text)]
+
+    already_linked = set()
+
+    def repl(match):
+        start, end = match.span()
+        for ps, pe in protected_spans:
+            if ps <= start and end <= pe:
+                return match.group(0)
+        matched = match.group(0)
+        canonical = alias_to_canonical.get(matched.lower())
+        if not canonical or canonical in already_linked:
+            return matched
         url = SERVICE_URLS.get(canonical)
         if not url:
-            continue
-        for alias in aliases:
-            replacements.append((alias, canonical, url))
-    replacements.sort(key=lambda item: len(item[0]), reverse=True)
+            return matched
+        already_linked.add(canonical)
+        return f"[{matched}]({url})"
 
-    # Track every character range that must not be touched again — either
-    # because it was already a markdown link in the input, or because we
-    # just inserted a link there ourselves.
-    protected: List[tuple] = []
-
-    def _is_protected(start: int, end: int) -> bool:
-        for s, e in protected:
-            if s <= start and end <= e:
-                return True
-        return False
-
-    # Protect existing markdown links and code spans first.
-    for m in re.finditer(r"\[[^\]]*\]\([^)]*\)|`[^`]*`", text):
-        protected.append((m.start(), m.end()))
-
-    for alias, _canonical, url in replacements:
-        pattern = re.compile(
-            r"(?<![\w\]\)])" + re.escape(alias) + r"(?![\w\[\(])",
-            flags=re.IGNORECASE,
-        )
-        for m in pattern.finditer(text):
-            if _is_protected(m.start(), m.end()):
-                continue
-            before = text[: m.start()]
-            matched = m.group(0)
-            after = text[m.end():]
-            link = f"[{matched}]({url})"
-            new_start = len(before)
-            new_end = new_start + len(link)
-            text = before + link + after
-            protected.append((new_start, new_end))
-            # Only replace the first unprotected occurrence of this alias.
-            break
-
-    return text
-
-
+    return pattern.sub(repl, text)
 def build_client_chunks(client, projects) -> List[Dict[str, Any]]:
     """
     Build access-controlled chunks for the Phase 3 client knowledge base.
