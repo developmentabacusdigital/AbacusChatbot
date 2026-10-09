@@ -458,6 +458,14 @@ _HARD_QUESTIONS_MARKERS: Tuple[str, ...] = (
     "stand out compared",
     "what makes you different",
     "what sets you apart",
+    "how are you btter",
+    "how are u better",
+    "how r u better",
+    "better than the competition",
+    "what makes you better",
+    "what sets us apart",
+    "how are you superior",
+    "what makes you different",
     "why choose you",
     "why should we choose",
     "why should i choose",
@@ -3100,8 +3108,10 @@ class ChatOrchestrator:
                 state.session_id,
                 {"service_interest": ", ".join(state.service_interests[:3])},
             )
+        # RAG polish: every public reply runs the full chain
+        _rag_answer = self._polish_reply(result["answer"])
         return {
-            "message": result["answer"],
+            "message": _rag_answer,
             "source_link": result.get("source_link"),
             "model_used": result["model_used"],
             "cost": result["cost"],
@@ -3599,6 +3609,8 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
+
+
 
 
 

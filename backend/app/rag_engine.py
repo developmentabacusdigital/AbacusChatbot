@@ -228,6 +228,12 @@ _VISITOR_TURN_CHARS = 200
 # want it read.
 
 _RAG_SECTION_GROUNDING = (
+    "TONE — QUIET CONFIDENCE:\n"
+    "- Short declarative sentences. Answer first, elaboration second. Stop.\n"
+    "- A consultant across the table, not a brochure. No selling, no "
+    "adjective stacking, no promises you can't back.\n"
+    "- First person: we, us, our. Never \"Abacus Digital\" as a subject.\n"
+    "- Do NOT pad. Do NOT invent. Do NOT list every service when one is asked.\n"
     "IN FLOW WITH THE QUESTION:\n"
     "- The first sentence of your reply is about the specific subject the "
     "visitor asked about. If they asked about custom software, the first "
@@ -235,6 +241,12 @@ _RAG_SECTION_GROUNDING = (
     "the first sentence is about AI readiness. Never start with a generic "
     "company statement like 'we work across' or 'we offer'.\n"
     "GROUNDING:\n"
+    "TONE — QUIET CONFIDENCE:\n"
+    "- Short declarative sentences. Answer first, elaboration second. Stop.\n"
+    "- A consultant across the table, not a brochure. No selling, no "
+    "adjective stacking, no promises you can't back.\n"
+    "- First person: we, us, our. Never \"Abacus Digital\" as a subject.\n"
+    "- Do NOT pad. Do NOT invent. Do NOT list every service when one is asked.\n"
     "- Answer using ONLY the retrieved context above, plus safe, widely "
     "accepted industry truths (for example: response speed is one of the "
     "biggest conversion killers for small teams; outdated sites lose "
@@ -744,6 +756,9 @@ class RAGEngine:
                 "FIRST SENTENCE is about the specific subject the visitor asked "
                 "about. Then add one thing, then stop. Do not start with 'we "
                 "work across', 'we offer', or any generic company statement."
+                " Do NOT invent facts to pad the answer. If the retrieved "
+                "context doesn't give you a specific fact, ask the visitor a "
+                "question, or pivot to what you do know."
             )
             messages_regen = list(messages)
             messages_regen[0] = {
