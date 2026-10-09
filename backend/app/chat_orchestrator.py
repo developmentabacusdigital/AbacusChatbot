@@ -463,6 +463,12 @@ _HARD_QUESTIONS_MARKERS: Tuple[str, ...] = (
     "why should i choose",
     "different from competitors",
     "different from other agencies",
+    "how are you better",
+    "better than your competitors",
+    "better than other agencies",
+    "why are you better",
+    "why you are better",
+    "how are you different",
 )
 
 _HARD_QUESTIONS_ANSWER = (
@@ -2138,28 +2144,6 @@ class ChatOrchestrator:
                 intent="client_support",
                 suggestions=[],
             )
-        # HARD SHORT-CIRCUIT: custom software questions.
-        if self._looks_like_custom_software_question(request.message):
-            await self._save_message(request.session_id, "user", request.message)
-            state.messages.append({"role": "user", "content": request.message})
-            state.message_count += 1
-            await self._save_message(
-                session_id=request.session_id,
-                role="assistant",
-                content=_CUSTOM_SOFTWARE_ANSWER,
-                intent="general",
-                model_used="custom_software_answer",
-                cost=0.0,
-            )
-            state.messages.append({"role": "assistant", "content": _CUSTOM_SOFTWARE_ANSWER})
-            state.message_count += 1
-            await self._cache_redis(state)
-            return ChatResponse(
-                session_id=request.session_id,
-                message=linkify_services(_CUSTOM_SOFTWARE_ANSWER),
-                intent="general",
-                suggestions=["Book a call", "See our services", "Tell me about AI"],
-            )
         # HARD SHORT-CIRCUIT: pricing questions never reach RAG.
         if self._looks_like_pricing_question(request.message) and not self._looks_like_client_info_question(request.message):
             await self._save_message(request.session_id, "user", request.message)
@@ -3615,6 +3599,7 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
+
 
 
 

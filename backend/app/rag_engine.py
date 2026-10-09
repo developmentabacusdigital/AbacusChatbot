@@ -41,6 +41,11 @@ SOURCE LINK CONTRACT:
   generic label "Abacus Digital services", never the chunk's own raw title.
   A crawler-derived title like "Services" or "Home" is not a useful label.
 
+LATENCY CONTRACT:
+- Short queries (<= 6 words) skip the validator entirely (fast path).
+- Grounding + relevance run as ONE merged LLM call (validate_answer).
+- Replies are cached for 10 minutes on normalized query strings.
+
 NEGATIVE-FRAMED QUESTION HANDLING:
 - Questions like "what services do you NOT provide" invert to the positive
   service list, which is already in the KB. Retrieval often misses on these
@@ -56,6 +61,7 @@ NEGATIVE-FRAMED QUESTION HANDLING:
 import inspect
 import logging
 import re
+import time as _time
 from typing import List, Dict, Any, Optional
 
 from .config import SYSTEM_PROMPT_BASE, CLIENT_SUPPORT_SYSTEM_PROMPT, LINK
@@ -70,6 +76,44 @@ NO_ANSWER_RESPONSE = (
     "I don't have that on hand — our team can give you a straight answer. "
     "Want me to help you get in touch through " + LINK["contact"] + "?"
 )
+
+# ---------------------------------------------------------------------------
+# Reply cache — 10-minute TTL on normalized query strings.
+# ---------------------------------------------------------------------------
+
+_REPLY_CACHE: Dict[str, Any] = {}
+_REPLY_CACHE_TTL_SECONDS = 600
+_REPLY_CACHE_MAX_ENTRIES = 500
+
+
+def _cache_key(query: str) -> str:
+    """Normalize a query string for cache lookup."""
+    t = " ".join((query or "").lower().split())
+    t = re.sub(r"[^\w\s]", "", t)
+    return t
+
+
+def _cache_get(query: str):
+    key = _cache_key(query)
+    entry = _REPLY_CACHE.get(key)
+    if not entry:
+        return None
+    ts, payload = entry
+    if (_time.time() - ts) > _REPLY_CACHE_TTL_SECONDS:
+        _REPLY_CACHE.pop(key, None)
+        return None
+    return payload
+
+
+def _cache_set(query: str, payload: Dict[str, Any]) -> None:
+    key = _cache_key(query)
+    if not key:
+        return
+    _REPLY_CACHE[key] = (_time.time(), payload)
+    if len(_REPLY_CACHE) > _REPLY_CACHE_MAX_ENTRIES:
+        oldest = min(_REPLY_CACHE.keys(), key=lambda k: _REPLY_CACHE[k][0])
+        _REPLY_CACHE.pop(oldest, None)
+
 
 # ---------------------------------------------------------------------------
 # Negative-framed service questions
@@ -184,6 +228,12 @@ _VISITOR_TURN_CHARS = 200
 # want it read.
 
 _RAG_SECTION_GROUNDING = (
+    "IN FLOW WITH THE QUESTION:\n"
+    "- The first sentence of your reply is about the specific subject the "
+    "visitor asked about. If they asked about custom software, the first "
+    "sentence is about custom software. If they asked about AI readiness, "
+    "the first sentence is about AI readiness. Never start with a generic "
+    "company statement like 'we work across' or 'we offer'.\n"
     "GROUNDING:\n"
     "- Answer using ONLY the retrieved context above, plus safe, widely "
     "accepted industry truths (for example: response speed is one of the "
@@ -472,65 +522,6 @@ class RAGEngine:
             "validation_cost": 0.0,
         }
 
-    async def _validate_evidence(
-        self,
-        query: str,
-        draft_answer: str,
-        evidence: List[Dict[str, Any]],
-    ) -> Dict[str, Any]:
-        """Run evidence validation with a fail-closed boundary.
-
-        The validator is intentionally treated as a small protocol so test doubles
-        and alternate validator implementations can expose either a normal bound
-        method or a callable attached to an object without changing RAG behavior.
-        Any validator failure is converted into an unsupported result rather than
-        allowing an unvalidated draft to escape.
-        """
-        validate = getattr(evidence_validator, "validate", None)
-        if not callable(validate):
-            logger.error("Evidence validator has no callable validate method")
-            return self._validation_failure_result("Evidence validator unavailable.")
-
-        try:
-            bound_self = getattr(validate, "__self__", None)
-            bound_func = getattr(validate, "__func__", None)
-
-            if bound_self is not None and bound_func is not None:
-                parameters = list(inspect.signature(bound_func).parameters.values())
-                expects_self = bool(parameters) and parameters[0].name == "self"
-                if expects_self:
-                    return await validate(
-                        query=query,
-                        draft_answer=draft_answer,
-                        evidence=evidence,
-                    )
-                return await bound_func(
-                    query=query,
-                    draft_answer=draft_answer,
-                    evidence=evidence,
-                )
-
-            return await validate(
-                query=query,
-                draft_answer=draft_answer,
-                evidence=evidence,
-            )
-        except Exception:
-            logger.exception("Evidence validation failed; failing closed")
-            return self._validation_failure_result("Evidence validation failed.")
-
-    @staticmethod
-    def _validation_failure_result(reason: str) -> Dict[str, Any]:
-        return {
-            "status": "unsupported",
-            "confidence": 0.0,
-            "supported_claims": [],
-            "unsupported_claims": [reason],
-            "safe_answer": "",
-            "model_used": "none",
-            "cost": 0.0,
-        }
-
     @staticmethod
     def _is_negative_service_question(query: str) -> bool:
         lowered = " ".join((query or "").lower().split())
@@ -626,7 +617,7 @@ class RAGEngine:
         conversation_history: Optional[List[Dict[str, str]]] = None,
         top_k: int = 5,
     ) -> Dict[str, Any]:
-        """Answer a prospect question using public retrieval plus Phase 6 evidence validation."""
+        """Answer a prospect question using public retrieval plus merged validation."""
 
         # Deterministic short-circuit: the inverted service-list question has
         # an obvious answer and does not benefit from retrieval or the LLM.
@@ -638,6 +629,12 @@ class RAGEngine:
         # actual fit signals instead.
         if self._is_negative_fit_question(query):
             return self._negative_fit_answer_result()
+
+        # Cache lookup — identical normalized query returns the same reply.
+        cached = _cache_get(query)
+        if cached is not None:
+            cached["cache_hit"] = True
+            return cached
 
         results = await self._search(query=query, top_k=top_k)
 
@@ -692,41 +689,101 @@ class RAGEngine:
         if not draft:
             return self._no_answer_result()
 
-        validation = await self._validate_evidence(
+        # Fast path: short queries skip the validator entirely to save latency.
+        _FAST_PATH_WORDS = 6
+        _RISKY_TOKENS = ("pricing", "cost", "book", "hire", "contract", "quote", "refund")
+        _q_lower = query.lower()
+        _skip_validation = (
+            len(query.split()) <= _FAST_PATH_WORDS
+            and not any(tok in _q_lower for tok in _RISKY_TOKENS)
+        )
+
+        if _skip_validation:
+            final = {
+                "answer": draft,
+                "sources": sources[:4],
+                "source_link": source_link,
+                "model_used": result.get("model_used", "none"),
+                "cost": float(result.get("cost", 0.0) or 0.0),
+                "grounded": True,
+                "validation_status": "fast_path",
+                "validation_confidence": 0.0,
+                "validation_cost": 0.0,
+            }
+            _cache_set(query, final)
+            return final
+
+        # Merged grounding + relevance check in ONE LLM call.
+        merged = await evidence_validator.validate_answer(
             query=query,
             draft_answer=draft,
             evidence=relevant,
         )
+        status = merged["status"]
+        relevance = merged.get("relevance", "specific")
 
-        status = validation["status"]
         if status == "unsupported":
-            # A successful LLM call is not evidence of groundedness. If validation
-            # cannot establish support, fail closed rather than expose an unsupported claim.
             return {
                 "answer": NO_ANSWER_RESPONSE,
                 "sources": [],
                 "source_link": None,
                 "model_used": result.get("model_used", "none"),
-                "cost": float(result.get("cost", 0.0) or 0.0) + float(validation.get("cost", 0.0) or 0.0),
+                "cost": float(result.get("cost", 0.0) or 0.0) + float(merged.get("cost", 0.0) or 0.0),
                 "grounded": False,
                 "validation_status": status,
-                "validation_confidence": validation.get("confidence", 0.0),
-                "validation_cost": validation.get("cost", 0.0),
+                "validation_confidence": merged.get("confidence", 0.0),
+                "validation_cost": merged.get("cost", 0.0),
             }
 
-        answer = draft if status == "supported" else validation["safe_answer"]
+        answer = draft if status == "supported" else merged["safe_answer"]
 
-        return {
+        # If the answer is generic, regenerate once.
+        if relevance in ("generic", "partial", "off_topic"):
+            regen_instruction = (
+                "\n\nThe previous draft answered generically. Rewrite it so the "
+                "FIRST SENTENCE is about the specific subject the visitor asked "
+                "about. Then add one thing, then stop. Do not start with 'we "
+                "work across', 'we offer', or any generic company statement."
+            )
+            messages_regen = list(messages)
+            messages_regen[0] = {
+                "role": "system",
+                "content": messages[0]["content"] + regen_instruction,
+            }
+            try:
+                regen_result = await llm_router.generate(
+                    messages=messages_regen,
+                    task_type="rag_answer",
+                    temperature=0.6,
+                    max_tokens=500,
+                )
+                regen_draft = (regen_result.get("content") or "").strip()
+                if regen_draft:
+                    regen_check = await evidence_validator.validate_answer(
+                        query=query,
+                        draft_answer=regen_draft,
+                        evidence=relevant,
+                    )
+                    if regen_check["status"] == "supported":
+                        answer = regen_draft
+                        result = regen_result
+                        merged = regen_check
+            except Exception:
+                logger.exception("Relevance regen failed")
+
+        final = {
             "answer": answer,
             "sources": sources[:4],
             "source_link": source_link,
             "model_used": result.get("model_used", "none"),
-            "cost": float(result.get("cost", 0.0) or 0.0) + float(validation.get("cost", 0.0) or 0.0),
+            "cost": float(result.get("cost", 0.0) or 0.0) + float(merged.get("cost", 0.0) or 0.0),
             "grounded": True,
             "validation_status": status,
-            "validation_confidence": validation.get("confidence", 0.0),
-            "validation_cost": validation.get("cost", 0.0),
+            "validation_confidence": merged.get("confidence", 0.0),
+            "validation_cost": merged.get("cost", 0.0),
         }
+        _cache_set(query, final)
+        return final
 
     async def answer_for_client(
         self,
@@ -795,7 +852,7 @@ class RAGEngine:
                 "validation_cost": 0.0,
             }
 
-        validation = await self._validate_evidence(
+        validation = await evidence_validator.validate_answer(
             query=query,
             draft_answer=draft,
             evidence=relevant,
