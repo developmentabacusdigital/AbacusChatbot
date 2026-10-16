@@ -72,6 +72,33 @@ from .evidence_validator import evidence_validator
 
 logger = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# KB FACTS SUPPLEMENT
+# ---------------------------------------------------------------------------
+
+_KB_FACTS_SUPPLEMENT = """
+FACT — LOCATION:
+Abacus Digital is based in Kolkata, India. We work with clients primarily
+across the US and Europe, and most of our partnerships are remote.
+
+FACT — FOUNDING:
+Abacus Digital was founded in 2001 as an engineering consultancy serving US
+clients. Over the last few years we expanded into digital transformation —
+web, AI, automation, cybersecurity, and the rest of our service lines. The
+engineering roots are still the centre of how we work: precision,
+documentation, follow-through.
+
+FACT — TEAM SIZE:
+Abacus Digital has between 10 and 50 people, mostly engineers and technical
+staff. Small enough that every project has senior oversight; large enough
+to run several engagements in parallel.
+
+FACT — SOCIAL MEDIA:
+Our Social Media Marketing & Management work is about building brand value,
+not just posting. We help brands earn attention and shape how the market
+sees them.
+"""
+
 NO_ANSWER_RESPONSE = (
     "I don't have that on hand — our team can give you a straight answer. "
     "Want me to help you get in touch through " + LINK["contact"] + "?"
@@ -280,6 +307,22 @@ _RAG_SECTION_GROUNDING = (
     "disclaimer line."
 )
 
+_RAG_SECTION_SOCIAL_MEDIA = (
+    "SOCIAL MEDIA — BRAND VALUE FIRST:\n"
+    "- When the visitor asks about Social Media Marketing & Management, lead "
+    "with brand building, not with content cadence, posting frequency, or "
+    "platform tactics. The angle is: we help brands earn attention and shape "
+    "how the market sees them. Strategy, content, community, and paid "
+    "amplification all work together to build brand value — recognition, "
+    "trust, and the kind of visibility that compounds into demand.\n"
+    "- Never describe social media as just posting, liking, or following. "
+    "Never reduce it to one platform. The point is brand value, and every "
+    "answer should make that clear.\n"
+    "- When the visitor asks which platforms or what to post, answer briefly "
+    "and pivot to brand strategy.\n"
+    "- If another service is asked about, do NOT volunteer this framing. "
+    "It applies only when social media or brand visibility is the subject.\n\n"
+)
 _RAG_SECTION_VOICE = (
     "VOICE:\n"
     "- Every reply answers what the visitor just asked first, then adds one "
@@ -452,6 +495,8 @@ _PUBLIC_RAG_INSTRUCTIONS = (
     + _RAG_SECTION_VOICE
     + "\n\n"
     + _RAG_SECTION_PARTNERSHIP
+    + "\n\n"
+    + _RAG_SECTION_SOCIAL_MEDIA
     + "\n\n"
     + _RAG_SECTION_HUMAN
     + "\n\n"
@@ -678,6 +723,7 @@ class RAGEngine:
 
         system_prompt = (
             SYSTEM_PROMPT_BASE
+            + "\n\n" + _KB_FACTS_SUPPLEMENT
             + "\n\nRETRIEVED CONTEXT (use ONLY this information to answer):\n"
             + context
         )
@@ -926,3 +972,6 @@ class RAGEngine:
 
 
 rag_engine = RAGEngine()
+
+
+

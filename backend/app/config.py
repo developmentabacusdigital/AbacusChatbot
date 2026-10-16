@@ -669,6 +669,86 @@ _STARTUP_STAGE_MARKERS: tuple = (
     "work with early-stage",
     "work with new businesses",
 )
+_LOCATION_ANSWER = (
+    "We're based in Kolkata, India. We work with clients primarily across "
+    "the US and Europe — most of our partnerships are remote, and the team "
+    "is set up that way. What's the project you're working on?"
+)
+
+_LOCATION_MARKERS: tuple = (
+    "where are you based",
+    "where are you located",
+    "where is your office",
+    "where is your company based",
+    "where is abacus based",
+    "where is abacus located",
+    "where is abacus digital",
+    "where do you operate",
+    "what is your location",
+    "what's your location",
+    "whats your location",
+    "your office location",
+    "your company location",
+    "which city are you in",
+    "which city is abacus",
+    "are you in india",
+    "are you in the us",
+    "are you in the uk",
+)
+
+_FOUNDING_ANSWER = (
+    "We were founded in 2001 as an engineering consultancy serving US "
+    "clients. Over the last few years we expanded into digital "
+    "transformation — web, AI, automation, cybersecurity, and the rest "
+    "of our service lines. The engineering roots are still the centre of "
+    "how we work: precision, documentation, follow-through. What are you "
+    "trying to solve?"
+)
+
+_FOUNDING_MARKERS: tuple = (
+    "when were you founded",
+    "when was abacus founded",
+    "when was abacus digital founded",
+    "when did you start",
+    "when did abacus start",
+    "how old is abacus",
+    "how old is the company",
+    "what year were you founded",
+    "what year was abacus founded",
+    "company history",
+    "your history",
+    "abacus history",
+    "how did you start",
+    "how did abacus start",
+    "your origin",
+    "your origins",
+    "founding story",
+    "when was the company established",
+    "when was abacus established",
+)
+
+_TEAM_SIZE_ANSWER = (
+    "Between 10 and 50 people, mostly engineers and technical staff. "
+    "Small enough that every project has senior oversight; large enough "
+    "to run several engagements in parallel. What kind of project are you "
+    "weighing?"
+)
+
+_TEAM_SIZE_MARKERS: tuple = (
+    "how big is your team",
+    "how big is the team",
+    "how many people work",
+    "how many people are on your team",
+    "how many employees",
+    "team size",
+    "size of your team",
+    "size of the team",
+    "how large is your team",
+    "how large is the team",
+    "how many staff",
+    "how many engineers",
+    "how many people do you have",
+)
 _PRICING_ANSWER = (
     "Good question — we don't quote a website blind, because scope drives "
     "the number. Pages, integrations, copy, and the systems behind it all "
@@ -1093,6 +1173,7 @@ TITLE_GENERATION_PROMPT = (
 # Global settings instance
 # ---------------------------------------------------------------------------
 settings = Settings()
+
 
 
 

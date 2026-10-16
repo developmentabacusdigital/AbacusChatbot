@@ -128,6 +128,9 @@ from .config import (
     TITLE_GENERATION_PROMPT, settings,
     LINK, OFFICIAL_SERVICE_LINES,
     _PRICING_ANSWER, _PRICING_QUESTION_MARKERS,
+    _LOCATION_ANSWER, _LOCATION_MARKERS,
+    _FOUNDING_ANSWER, _FOUNDING_MARKERS,
+    _TEAM_SIZE_ANSWER, _TEAM_SIZE_MARKERS,
     _STARTUP_STAGE_ANSWER, _STARTUP_STAGE_MARKERS,
     _CUSTOM_SOFTWARE_ANSWER, _CUSTOM_SOFTWARE_MARKERS,
     _INTERNAL_PROBE_DECLINE,
@@ -1815,6 +1818,23 @@ class ChatOrchestrator:
         text = " ".join((message or "").lower().split())
         return any(m in text for m in _STARTUP_STAGE_MARKERS)
     @staticmethod
+    def _looks_like_location_question(message: str) -> bool:
+        """True when the visitor asks where we are based."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _LOCATION_MARKERS)
+
+    @staticmethod
+    def _looks_like_founding_question(message: str) -> bool:
+        """True when the visitor asks when we were founded or about our history."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _FOUNDING_MARKERS)
+
+    @staticmethod
+    def _looks_like_team_size_question(message: str) -> bool:
+        """True when the visitor asks how big the team is."""
+        text = " ".join((message or "").lower().split())
+        return any(m in text for m in _TEAM_SIZE_MARKERS)
+    @staticmethod
     def _is_marketing_company_question(message: str) -> bool:
         text = " ".join((message or "").lower().split()).strip(" ?!.,")
         return any(p in text for p in _IS_MARKETING_COMPANY_PHRASES)
@@ -2177,6 +2197,74 @@ class ChatOrchestrator:
             return ChatResponse(
                 session_id=request.session_id,
                 message=_STARTUP_STAGE_ANSWER,
+                intent="general",
+                suggestions=[],
+            )
+        # HARD SHORT-CIRCUIT: location.
+        if self._looks_like_location_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_LOCATION_ANSWER,
+                intent="general",
+                model_used="location_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _LOCATION_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_LOCATION_ANSWER,
+                intent="general",
+                suggestions=[],
+            )
+
+        # HARD SHORT-CIRCUIT: founding date / history.
+        if self._looks_like_founding_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_FOUNDING_ANSWER,
+                intent="general",
+                model_used="founding_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _FOUNDING_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_FOUNDING_ANSWER,
+                intent="general",
+                suggestions=[],
+            )
+
+        # HARD SHORT-CIRCUIT: team size.
+        if self._looks_like_team_size_question(request.message):
+            await self._save_message(request.session_id, "user", request.message)
+            state.messages.append({"role": "user", "content": request.message})
+            state.message_count += 1
+            await self._save_message(
+                session_id=request.session_id,
+                role="assistant",
+                content=_TEAM_SIZE_ANSWER,
+                intent="general",
+                model_used="team_size_answer",
+                cost=0.0,
+            )
+            state.messages.append({"role": "assistant", "content": _TEAM_SIZE_ANSWER})
+            state.message_count += 1
+            await self._cache_redis(state)
+            return ChatResponse(
+                session_id=request.session_id,
+                message=_TEAM_SIZE_ANSWER,
                 intent="general",
                 suggestions=[],
             )
@@ -3637,6 +3725,7 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
+
 
 
 
