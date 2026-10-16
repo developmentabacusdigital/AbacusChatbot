@@ -3267,7 +3267,12 @@ class ChatOrchestrator:
                 await self._maybe_email_booking(state)
             else:
                 response["suggestions"] = []
-        elif result["is_qualified"] is False and state.message_count > 6:
+        elif (
+            result["is_qualified"] is False
+            and state.message_count > 8
+            and not getattr(state, "self_serve_offered", False)
+        ):
+            state.self_serve_offered = True
             response["message"] += "\n\n" + booking_handler.generate_self_serve_response(
                 state.qualification_data
             )
@@ -3295,7 +3300,8 @@ class ChatOrchestrator:
             state, progressive_decision
         )
 
-        response_message = turn["response"]
+        # Intake polish: every intake reply runs the full chain
+        response_message = self._polish_reply(turn["response"])
         response_suggestions = turn.get("suggestions", [])
 
         response: Dict[str, Any] = {
@@ -3725,6 +3731,8 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
+
+
 
 
 
