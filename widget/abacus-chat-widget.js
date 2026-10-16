@@ -54,7 +54,7 @@
     const TOKEN_KEY = 'abacus_client_token';
     const TRANSCRIPT_PREFIX = 'abacus_transcript_' + MODE + '_';
 
-    const WELCOME_MESSAGE = 'Hi — what can I help you with?';
+    const WELCOME_MESSAGE = 'Welcome to Abacus Digital. What brings you here today?';
 
     // ---- State ----
     let sessionId = null;
@@ -252,6 +252,33 @@
         return /^(https?:\/\/|mailto:)/i.test(trimmed) ? trimmed : '';
     }
 
+    // --- Chunked delivery: split a long bot reply into 2-3 short messages ---
+    function splitIntoChunks(text) {
+        if (!text || text.length < 200) return [text];
+        var sentences = text.split(/(?<=[.!?])\s+/).filter(function(s){ return s.trim().length > 0; });
+        if (sentences.length < 3) return [text];
+        var targetChunks = sentences.length >= 5 ? 3 : 2;
+        var perChunk = Math.ceil(sentences.length / targetChunks);
+        var chunks = [];
+        for (var i = 0; i < sentences.length; i += perChunk) {
+            chunks.push(sentences.slice(i, i + perChunk).join(" "));
+        }
+        return chunks;
+    }
+
+    async function renderChunkedReply(content, options) {
+        var chunks = splitIntoChunks(content);
+        if (chunks.length <= 1) {
+            addMessage('assistant', content, options);
+            return;
+        }
+        addMessage('assistant', chunks[0], {});
+        for (var i = 1; i < chunks.length; i++) {
+            await new Promise(function(r){ setTimeout(r, 1000); });
+            var isLast = (i === chunks.length - 1);
+            addMessage('assistant', chunks[i], isLast ? options : {});
+        }
+    }
     function renderMarkdown(text) {
         if (!text) return '';
 
@@ -626,11 +653,11 @@
             }
 
             setTyping(false);
-            addMessage('assistant', data.message, {
+            await renderChunkedReply(data.message, {
                 sourceLink: data.source_link,
-                showBooking: data.show_booking,
-                bookingUrl: data.booking_url,
                 suggestions: data.suggestions,
+                showBooking: data.show_booking,
+                bookingUrl: data.booking_url
             });
             messageCount++;
 
@@ -931,4 +958,6 @@
         init();
     }
 })();
+
+
 
