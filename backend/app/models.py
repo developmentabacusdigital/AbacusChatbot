@@ -442,6 +442,7 @@ class ConversationState(BaseModel):
     # ProblemStateEngine.lead_capture_ready(), rather than asking on turn 1.
     email_capture_asked: bool = False
     email_capture_pending: bool = False
+    self_serve_offered: bool = False
 
     # Fires once per session when name + email + requirement are available
     lead_notified: bool = False
@@ -455,3 +456,4 @@ class ConversationState(BaseModel):
     # Stored in-memory / reconstructed from transcript for now, so no DB migration
     # is required in this first integration step.
     problem_state: Optional[Dict[str, Any]] = None
+

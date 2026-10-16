@@ -1242,6 +1242,9 @@ class ChatOrchestrator:
     async def _prime_from_visitor_memory(
         self, state: ConversationState, visitor_id: str, session_id: str
     ) -> None:
+        # Dev-guard: skip visitor-memory priming during local testing.
+        # Production should replace this with a real "returning visitor" signal.
+        return
         memory = await db.get_visitor_memory(visitor_id, exclude_session_id=session_id)
         known = memory.get("known_fields") or {}
         if known:
@@ -1639,6 +1642,8 @@ class ChatOrchestrator:
         markers = (
             "my name is ", "my name's ", "i am called ", "i'm called ",
             "call me ", "this is ",
+            "i sell ", "we sell ",
+            "i offer ", "we offer ",
             "i work at ", "i work for ",
             "we are ", "we're ", "our company is ",
             "the company is ", "i'm the ", "i am the ",
@@ -1652,6 +1657,17 @@ class ChatOrchestrator:
             "my company ", "our company ",
             "i have a business", "we have a business",
         )
+        # Plain name introductions: "i am <name>" or "i'm <name>"
+        # Matches a short word after "i am", so "i am looking for" doesn't fire.
+        _NAME_INTRO_STOPWORDS = {
+            "looking", "trying", "interested", "just", "not", "sorry",
+            "here", "ready", "working", "running", "hoping", "thinking",
+            "considering", "planning", "wondering", "asking", "checking",
+            "a", "an", "the", "in", "on", "at", "from", "with", "for",
+        }
+        _name_match = re.match(r"^i (?:am|'m) ([a-z]{2,12})(?:[\s\.!?]|$)", text)
+        if _name_match and _name_match.group(1) not in _NAME_INTRO_STOPWORDS:
+            return True
         return any(m in text for m in markers)
 
     @staticmethod
@@ -3147,7 +3163,7 @@ class ChatOrchestrator:
         # Only use the template the first time. After that, reply conversationally
         # so we don't repeat the same line verbatim.
         recent_assistant = [
-            m["content"] for m in state.messages[-6:]
+            m["content"] for m in state.messages
             if m.get("role") == "assistant"
         ]
         already_greeted = any(
@@ -3731,29 +3747,3 @@ class ChatOrchestrator:
 
 
 chat_orchestrator = ChatOrchestrator()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

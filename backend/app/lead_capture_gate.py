@@ -107,6 +107,27 @@ class LeadCaptureGate:
         if surface not in (None, "public"):
             return LeadCaptureDecision(False, "soft lead capture is only for the public surface")
 
+        # Early-capture override: once the visitor has given 3+ qualifying
+        # fields (name, company, business type, pain point, budget, timeline,
+        # or goals), they've told us enough to ask for an email — even while
+        # discovery is still in progress. Waiting for a full brief is too slow.
+        _EARLY_CAPTURE_FIELDS = (
+            "name", "company", "business_type", "pain_point",
+            "budget_band", "timeline", "goals",
+        )
+        _captured_count = 0
+        _intake = getattr(state, "intake_data", {}) or {}
+        _qual = getattr(state, "qualification_data", {}) or {}
+        for _f in _EARLY_CAPTURE_FIELDS:
+            if _intake.get(_f) or _qual.get(_f):
+                _captured_count += 1
+        if _captured_count >= 3:
+            return LeadCaptureDecision(
+                True,
+                f"visitor has {_captured_count} qualifying fields — enough to ask for email",
+                "early_capture",
+            )
+
         # Discovery still owns the turn while required intake evidence is being collected.
         if getattr(state, "in_intake", False) and not response_data.get("brief_ready", False):
             return LeadCaptureDecision(False, "discovery is still active")
@@ -216,3 +237,4 @@ class LeadCaptureGate:
 
 
 lead_capture_gate = LeadCaptureGate()
+
