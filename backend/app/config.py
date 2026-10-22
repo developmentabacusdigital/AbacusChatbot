@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     # -----------------------------------------------------------------------
     # Calendly
     # -----------------------------------------------------------------------
-    calendly_url: str = "https://www.abacusdigital.net/contact-us"
+    calendly_url: str = "https://calendly.com/development-abacusdigital"
 
     # -----------------------------------------------------------------------
     # CORS
@@ -196,10 +196,10 @@ class Settings(BaseSettings):
     # Public links (used to guarantee hyperlinked output)
     # -----------------------------------------------------------------------
     website_url: str = "https://www.abacusdigital.net/"
-    contact_url: str = "https://www.abacusdigital.net/contact-us"
+    contact_url: str = "https://calendly.com/development-abacusdigital"
     services_url: str = "https://www.abacusdigital.net/all-services"
     blog_url: str = "https://www.abacusdigital.net/blog"
-    calendly_booking_url: str = "https://www.abacusdigital.net/contact-us"
+    calendly_booking_url: str = "https://calendly.com/development-abacusdigital"
 
     # -----------------------------------------------------------------------
     # Derived configuration
@@ -288,9 +288,9 @@ LINK = {
     "website":  "[abacusdigital.net](https://www.abacusdigital.net/)",
     "services": "[our full services page](https://www.abacusdigital.net/all-services)",
     "blog":     "[our blog](https://www.abacusdigital.net/blog)",
-    "contact":  "[our contact page](https://www.abacusdigital.net/contact-us)",
-    "booking":  "[get in touch with the team](https://www.abacusdigital.net/contact-us)",
-    "portal":   "[our contact page](https://www.abacusdigital.net/contact-us)",
+    "contact":  "[our contact page](https://calendly.com/development-abacusdigital)",
+    "booking":  "[book a discovery call](https://calendly.com/development-abacusdigital)",
+    "portal":   "[our contact page](https://calendly.com/development-abacusdigital)",
 }
 
 
@@ -1173,6 +1173,7 @@ TITLE_GENERATION_PROMPT = (
 # Global settings instance
 # ---------------------------------------------------------------------------
 settings = Settings()
+
 
 
 
