@@ -3035,11 +3035,18 @@ class ChatOrchestrator:
         lead_data["pain_point"] = requirement
         lead_data["qualification_score"] = lead_qualifier.score_from_data(lead_data)
         try:
-            await email_service.notify_new_lead(
-                to_email=settings.lead_notification_email,
-                lead_data=lead_data,
-                session_id=state.session_id,
-            )
+            # Split the comma-separated notification list and send one email per recipient.
+            _notify_emails = [
+                e.strip()
+                for e in (settings.lead_notification_email or "").split(",")
+                if e.strip() and is_valid_email(e.strip())
+            ]
+            for _recipient in _notify_emails:
+                await email_service.notify_new_lead(
+                    to_email=_recipient,
+                    lead_data=lead_data,
+                    session_id=state.session_id,
+                )
         except Exception as e:
             logger.error(f"Failed to send new-lead notification for {state.session_id}: {e}")
 

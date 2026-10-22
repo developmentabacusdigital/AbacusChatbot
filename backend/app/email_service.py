@@ -440,8 +440,21 @@ The Abacus Digital team"""
 
         # Qualification block. Score always shows; the other rows are hidden
         # when empty.
+        # Build the score breakdown — Devangi asked for detail on WHY each lead scored what it did.
+        _bd_budget_raw = str(lead_data.get("budget_band") or "").strip()
+        _bd_timeline_raw = str(lead_data.get("timeline") or "").strip()
+        _bd_dm_raw = str(lead_data.get("decision_maker") or "").strip()
+        _bd_budget_pts = _bd_budget_raw if _bd_budget_raw else "(not stated)"
+        _bd_timeline_pts = _bd_timeline_raw if _bd_timeline_raw else "(not stated)"
+        _bd_dm_pts = _bd_dm_raw if _bd_dm_raw else "(not stated)"
+        score_breakdown = (
+            f"Budget: {_bd_budget_pts}  |  "
+            f"Timeline: {_bd_timeline_pts}  |  "
+            f"Decision-maker: {_bd_dm_pts}"
+        )
         qualification_pairs: List[Tuple[str, str]] = [
             ("Score", f"{score:.0f} / 100  ({score_band})"),
+            ("Signals", score_breakdown),
         ]
         for label, key in (
             ("Interested in", "service_interest"),
