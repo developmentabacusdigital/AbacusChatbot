@@ -11,8 +11,8 @@ import re
 from typing import Optional
 
 EMAIL_ASK = (
-    "Before we go further — what's a good email for you? "
-    "This will help me follow up in case you need to step away."
+    "To make sure we stay connected on this, what's the best email to send you a summary and next steps?"
+    ""
 )
 
 FOUND_ACK = "Got it — thanks! I've noted that so we can follow up if needed."
@@ -56,3 +56,4 @@ def looks_like_decline(text: str) -> bool:
 def strip_email(text: str, email: str) -> str:
     """Remove a matched email from a message, for detecting leftover content."""
     return text.replace(email, "").strip()
+
