@@ -2989,7 +2989,7 @@ class ChatOrchestrator:
         await db.update_session(state.session_id, status=SessionStatus.BOOKED.value)
         await self._maybe_email_booking(state)
         return {
-            "message": self._polish_reply(f"{booking['message']}"),
+            "message": self._polish_reply(f"Thanks {booking['message']}"),
             "show_booking": True,
             "booking_url": booking["booking_url"],
             "suggestions": [],
