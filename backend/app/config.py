@@ -196,7 +196,7 @@ class Settings(BaseSettings):
     # Public links (used to guarantee hyperlinked output)
     # -----------------------------------------------------------------------
     website_url: str = "https://www.abacusdigital.net/"
-    contact_url: str = "https://calendly.com/development-abacusdigital"
+    contact_url: str = "https://www.abacusdigital.net/contact"
     services_url: str = "https://www.abacusdigital.net/all-services"
     blog_url: str = "https://www.abacusdigital.net/blog"
     calendly_booking_url: str = "https://calendly.com/development-abacusdigital"
@@ -288,9 +288,9 @@ LINK = {
     "website":  "[abacusdigital.net](https://www.abacusdigital.net/)",
     "services": "[our full services page](https://www.abacusdigital.net/all-services)",
     "blog":     "[our blog](https://www.abacusdigital.net/blog)",
-    "contact":  "[our contact page](https://calendly.com/development-abacusdigital)",
+    "contact":  "[our contact page](https://www.abacusdigital.net/contact)",
     "booking":  "[book a discovery call](https://calendly.com/development-abacusdigital)",
-    "portal":   "[our contact page](https://calendly.com/development-abacusdigital)",
+    "portal":   "[our client portal](https://www.abacusdigital.net/client)",
 }
 
 

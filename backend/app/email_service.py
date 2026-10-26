@@ -465,7 +465,7 @@ The Abacus Digital team"""
                 qualification_pairs.append((label, value))
 
         session_url = (
-            f"{settings.site_base_url.rstrip('/')}/admin/sessions/{session_id}"
+            f"https://abacus-chatbot-rito.vercel.app/admin/sessions/{session_id}"
         )
         qualification_pairs.append(("Session", session_url))
 
@@ -527,7 +527,7 @@ Open the session link above to read the full transcript.
     ) -> EmailRecord:
         """Alert the account manager that a client conversation needs a human (PRD 7.7)."""
         session_url = (
-            f"{settings.site_base_url.rstrip('/')}/admin/sessions/{session_id}"
+            f"https://abacus-chatbot-rito.vercel.app/admin/sessions/{session_id}"
         )
         body = f"""A client conversation has been escalated from the support chat.
 
