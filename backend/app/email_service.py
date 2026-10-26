@@ -415,8 +415,8 @@ The Abacus Digital team"""
             ("Business", "business_type"),
         ):
             value = _clean(lead_data.get(key))
-            if value:
-                contact_pairs.append((label, value))
+            if value or label in ("Name", "Email"):
+                contact_pairs.append((label, value or "Not provided"))
         contact_block = (
             "\n".join(f"  {label:<9} {value}" for label, value in contact_pairs)
             or "  (no contact details captured)"
@@ -464,10 +464,9 @@ The Abacus Digital team"""
             ("Decision maker", "decision_maker"),
         ):
             value = _clean(lead_data.get(key))
-            if value:
-                qualification_pairs.append((label, value))
+            qualification_pairs.append((label, value or "Not provided"))
 
-        session_url = None
+        session_url = f"https://abacus-chatbot-rito.vercel.app/admin/sessions/{session_id}"
         qualification_pairs.append(("Session", session_url))
 
         qualification_block = "\n".join(
@@ -526,7 +525,7 @@ Reply directly to this email to reach {visitor_name}.
         session_id: str,
     ) -> EmailRecord:
         """Alert the account manager that a client conversation needs a human (PRD 7.7)."""
-        session_url = None
+        session_url = f"https://abacus-chatbot-rito.vercel.app/admin/sessions/{session_id}"
         body = f"""A client conversation has been escalated from the support chat.
 
 ─────  CLIENT  ─────
