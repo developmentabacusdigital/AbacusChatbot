@@ -54,7 +54,7 @@
     const TOKEN_KEY = 'abacus_client_token';
     const TRANSCRIPT_PREFIX = 'abacus_transcript_' + MODE + '_';
 
-    const WELCOME_MESSAGE = 'Hi, welcome to Abacus Digital! Whether you're looking to improve your website, streamline operations, generate more leads, or explore what's possible with AI, let's work through what matters to your business and figure out the way forward, together. Wherever you are in your journey, we're just a click away to help you move forward';
+    const WELCOME_MESSAGE = `Hi, welcome to Abacus Digital! Whether you're looking to improve your website, streamline operations, generate more leads, or explore what's possible with AI, let's work through what matters to your business and figure out the way forward, together. Wherever you are in your journey, we're just a click away to help you move forward`;
 
     // ---- State ----
     let sessionId = null;
