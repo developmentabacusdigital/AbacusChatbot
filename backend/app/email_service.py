@@ -5,19 +5,20 @@ Free-tier providers (Resend or Brevo). Follow-up emails are drafted by the bot b
 queued for human approval by default; nothing reaches a visitor until someone on the
 team approves it from the dashboard.
 
-Internal notifications — lead alerts and client escalations — bypass approval and
-go straight out, since they're for the team, not the visitor.
+Internal notifications (lead alerts and client escalations) bypass approval and go
+straight out, since they're for the team, not the visitor.
 
-The lead notification is deliberately formatted as a mini sales brief: contact
-block, what the visitor told us, qualification score with banding, and a next
-step. Everything is scannable in a phone notification preview.
+The lead notification is a one-screen intake form: contact block, what the visitor
+told us, qualification with score banding, and a next step. EVERY field is always
+rendered; anything the visitor did not give us reads "(Not provided)" so the team
+can see at a glance what is still unknown.
 """
 
 import html
 import logging
 import re
 from datetime import datetime
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -29,9 +30,27 @@ logger = logging.getLogger(__name__)
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}$")
 
+# The admin dashboard lives on the backend deployment, NOT on the Framer
+# frontend, so this is deliberately hardcoded and never derived from
+# settings.site_base_url.
+ADMIN_SESSION_URL_BASE = "https://abacus-chatbot-rito.vercel.app/admin/sessions"
+
+NOT_PROVIDED = "(Not provided)"
+_LABEL_WIDTH = 18  # widest label is "Success criteria" (16) -> always 2+ spaces of padding
+
+_SECTION_RULE = "─────"
+
 
 def is_valid_email(address: str) -> bool:
     return bool(address and EMAIL_RE.match(address.strip()))
+
+
+def admin_session_url(session_id: Optional[str]) -> str:
+    """Absolute admin link for a session; never renders the string 'None'."""
+    sid = str(session_id).strip() if session_id is not None else ""
+    if not sid or sid.lower() == "none":
+        return NOT_PROVIDED
+    return f"{ADMIN_SESSION_URL_BASE}/{sid}"
 
 
 class EmailService:
@@ -190,67 +209,97 @@ class EmailService:
             return match.group(1) or "Abacus Digital", match.group(2)
         return "Abacus Digital", from_header.strip()
 
-    @staticmethod
-    def _to_html(body: str) -> str:
-        """Minimal, safe text-to-HTML. Visitor-supplied content is escaped.
+    # ------------------------------------------------------------------
+    # Text -> HTML
+    # ------------------------------------------------------------------
+
+    # A form row is "  Label<2+ spaces>Value". Labels only ever contain single spaces.
+    _FORM_ROW_RE = re.compile(r"^[ \t]{2,}(\S.*?)[ \t]{2,}(\S.*)$")
+    _FORM_BLOCK_RE = re.compile(r"(?:^[ \t]{2,}\S.*(?:\n|$))+", re.MULTILINE)
+    _SECTION_HEADER_RE = re.compile(r"\n*─{3,}[ \t]+(.+?)[ \t]+─{3,}[ \t]*\n?")
+
+    @classmethod
+    def _render_form_block(cls, block: str) -> str:
+        """Render an aligned key/value block as a table (or monospace if it isn't one)."""
+        lines = [ln for ln in block.split("\n") if ln.strip()]
+        parsed = [cls._FORM_ROW_RE.match(ln) for ln in lines]
+
+        if lines and all(parsed):
+            rows = []
+            for match in parsed:
+                label, value = match.group(1).strip(), match.group(2).strip()
+                if value == html.escape(NOT_PROVIDED):
+                    value_html = (
+                        '<span style="color:#9ca3af;font-style:italic">'
+                        f"{value}</span>"
+                    )
+                elif EMAIL_RE.match(value):
+                    value_html = (
+                        f'<a href="mailto:{value}" style="color:#0a66c2;'
+                        f'text-decoration:none">{value}</a>'
+                    )
+                else:
+                    value_html = value
+                rows.append(
+                    "<tr>"
+                    '<td style="padding:7px 16px 7px 0;width:150px;vertical-align:top;'
+                    'font-size:13px;color:#6b7280;border-bottom:1px solid #f0f0f0">'
+                    f"{label}</td>"
+                    '<td style="padding:7px 0;vertical-align:top;font-size:14px;'
+                    'color:#111827;border-bottom:1px solid #f0f0f0;word-break:break-word">'
+                    f"{value_html}</td>"
+                    "</tr>"
+                )
+            return (
+                '<table role="presentation" cellpadding="0" cellspacing="0" '
+                'style="width:100%;border-collapse:collapse;margin:0 0 6px">'
+                + "".join(rows)
+                + "</table>"
+            )
+
+        return (
+            '<pre style="margin:4px 0 12px;font-family:ui-monospace,SFMono-Regular,'
+            "Menlo,Consolas,monospace;font-size:13px;line-height:1.55;"
+            'white-space:pre-wrap;word-break:break-word">'
+            f"{block.rstrip()}</pre>"
+        )
+
+    @classmethod
+    def _to_html(cls, body: str) -> str:
+        """Minimal, safe text-to-HTML. Visitor-supplied content is escaped first.
 
         Renders the plain-text body with:
-        - section headers under a line of box-drawing characters,
+        - section headers (a box-drawing rule around a label) as small-caps headings,
+        - aligned key/value blocks as a two-column table,
         - bold spans for **text**,
-        - clickable URLs,
-        - and monospace sections for the aligned key/value blocks so they
-          stay readable when the columns are wider than the mobile viewport.
+        - clickable URLs.
         """
         escaped = html.escape(body)
 
-        # Bold.
         escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
 
-        # URLs become clickable.
         escaped = re.sub(
             r"(https?://[^\s<]+)",
             r'<a href="\1" style="color:#0a66c2;text-decoration:none">\1</a>',
             escaped,
         )
 
-        # Section headers of the form:
-        # ─────  CONTACT  ─────
-        # The five box-drawing characters on each side are converted into a
-        # small caps heading.
         def _section_header(match: re.Match) -> str:
             label = match.group(1).strip()
             return (
-                '<p style="margin:20px 0 6px;font-size:11px;font-weight:600;'
-                'letter-spacing:0.08em;color:#6b7280;text-transform:uppercase">'
-                f'{label}</p>'
+                '<p style="margin:22px 0 6px;padding-bottom:4px;font-size:11px;'
+                "font-weight:600;letter-spacing:0.08em;color:#6b7280;"
+                'text-transform:uppercase;border-bottom:2px solid #e5e5e5">'
+                f"{label}</p>"
             )
 
-        escaped = re.sub(
-            r"─{3,}\s+(.+?)\s+─{3,}",
-            _section_header,
-            escaped,
-        )
+        escaped = cls._SECTION_HEADER_RE.sub(_section_header, escaped)
+        escaped = cls._FORM_BLOCK_RE.sub(lambda m: cls._render_form_block(m.group(0)), escaped)
 
-        # Preserve the alignment of the key/value blocks by rendering runs of
-        # indented lines inside a <pre> block with a monospace font.
-        def _preserve_block(match: re.Match) -> str:
-            block = match.group(0)
-            return (
-                '<pre style="margin:4px 0 12px;font-family:ui-monospace,'
-                'SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;'
-                'line-height:1.55;white-space:pre-wrap;word-break:break-word">'
-                f'{block}</pre>'
-            )
-
-        escaped = re.sub(
-            r"(?:^[ \t]{2,}\S.*(?:\n|$))+",
-            _preserve_block,
-            escaped,
-            flags=re.MULTILINE,
-        )
-
-        # Everything else: newlines become <br>.
         escaped = escaped.replace("\n", "<br>")
+        # Block elements already carry their own spacing; drop stray <br> around them.
+        escaped = re.sub(r"(?:<br>)+(?=<(?:table|pre|p)\b)", "", escaped)
+        escaped = re.sub(r"(</(?:table|pre|p)>)(?:<br>)+", r"\1", escaped)
 
         return (
             '<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;'
@@ -259,9 +308,46 @@ class EmailService:
             '<hr style="border:none;border-top:1px solid #e5e5e5;margin:24px 0">'
             '<p style="font-size:12px;color:#888">Abacus Digital · '
             '<a href="https://www.abacusdigital.net" style="color:#888">'
-            'abacusdigital.net</a></p>'
+            "abacusdigital.net</a></p>"
             "</div>"
         )
+
+    # ------------------------------------------------------------------
+    # Form helpers
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _clean(value: Any, humanize: bool = False) -> str:
+        """Normalise a lead value to single-line text; '' when there is nothing."""
+        if value is None:
+            return ""
+        if isinstance(value, bool):
+            return "Yes" if value else "No"
+        if isinstance(value, (list, tuple, set)):
+            value = ", ".join(str(v).strip() for v in value if v not in (None, ""))
+        text = " ".join(str(value).split())  # collapse newlines / runs of spaces
+        if text.lower() in ("null", "none", "[]", "{}"):
+            return ""
+        # Only enum-style fields (budget_band, timeline) get underscores removed;
+        # emails and URLs must keep theirs.
+        return text.replace("_", " ") if humanize else text
+
+    @staticmethod
+    def _form_rows(rows: List[Tuple[str, str]]) -> str:
+        """Aligned 'Label   Value' lines. Empty values always read (Not provided)."""
+        return "\n".join(
+            f"  {label:<{_LABEL_WIDTH}}{value or NOT_PROVIDED}" for label, value in rows
+        )
+
+    @staticmethod
+    def _score_band(score: float) -> str:
+        if score >= 80:
+            return "STRONG"
+        if score >= 60:
+            return "QUALIFIED"
+        if score >= 40:
+            return "WARM"
+        return "EARLY"
 
     # ------------------------------------------------------------------
     # Visitor-facing drafting
@@ -337,7 +423,7 @@ The Abacus Digital team"""
         )
 
     async def send_magic_link(self, to_email: str, token: str) -> EmailRecord:
-        """Phase 3 login link. Sent immediately — approval would defeat the purpose."""
+        """Phase 3 login link. Sent immediately; approval would defeat the purpose."""
         link = f"{settings.client_portal_url}?token={token}"
         body = f"""Hi,
 
@@ -368,144 +454,105 @@ The Abacus Digital team"""
     ) -> EmailRecord:
         """
         Internal alert fired the moment a visitor's name and email are both
-        known — a snapshot of whatever's been gathered so far. Not a
+        known: a snapshot of whatever has been gathered so far. Not a
         customer-facing message, so it bypasses approval.
 
-        The body is a mini sales brief: contact block, what they told us,
-        qualification with score band, next step. Empty rows are hidden so a
-        visitor who only gave two facts produces a two-line email, not a
-        wall of dashes.
+        The body is an intake form. Every row is ALWAYS present; a field the
+        visitor never gave us reads "(Not provided)" so an early drop-off
+        looks like a complete-but-sparse record, not a half-finished email.
         """
-        def _clean(value: Any) -> str:
-            if value in (None, "", "null", []):
-                return ""
-            if isinstance(value, list):
-                value = ", ".join(str(v) for v in value)
-            return str(value).replace("_", " ").strip()
+        clean = self._clean
 
-        def _display(value: Any) -> str:
-            return _clean(value) or "—"
-
-        # Qualification score banding — a glance at the inbox shows how hot
-        # the lead is without opening the message.
+        # --- Qualification score + band -------------------------------------
         try:
             score = float(lead_data.get("qualification_score") or 0)
         except (TypeError, ValueError):
             score = 0.0
+        if 0 < score <= 1.0:  # scorer may return 0-1; the form always shows 0-100
+            score *= 100
+        score = max(0.0, min(score, 100.0))
+        score_band = self._score_band(score)
 
-        if score <= 1.0:
-            score = score * 100
-            
-        if score >= 80:
-            score_band = "STRONG"
-        elif score >= 60:
-            score_band = "QUALIFIED"
-        elif score >= 40:
-            score_band = "WARM"
-        else:
-            score_band = "EARLY"
+        # --- Contact --------------------------------------------------------
+        contact_block = self._form_rows([
+            ("Name", clean(lead_data.get("name"))),
+            ("Email", clean(lead_data.get("email"))),
+            ("Phone", clean(lead_data.get("phone"))),
+            ("Company", clean(lead_data.get("company"))),
+            ("Business type", clean(lead_data.get("business_type"))),
+        ])
 
-        # Contact block. Only rows with content are rendered.
-        contact_pairs: List[Tuple[str, str]] = []
-        for label, key in (
-            ("Name", "name"),
-            ("Email", "email"),
-            ("Phone", "phone"),
-            ("Company", "company"),
-            ("Business", "business_type"),
-        ):
-            value = _clean(lead_data.get(key))
-            if value or label in ("Name", "Email"):
-                contact_pairs.append((label, value or "Not provided"))
-        contact_block = (
-            "\n".join(f"  {label:<9} {value}" for label, value in contact_pairs)
-            or "  (no contact details captured)"
+        # --- Discovery ------------------------------------------------------
+        discovery_block = self._form_rows([
+            ("Goal", clean(lead_data.get("goals"))),
+            ("Current state", clean(lead_data.get("current_state"))),
+            ("Current site", clean(lead_data.get("current_site_url"))),
+            ("Pain point", clean(lead_data.get("pain_point"))),
+            ("Constraints", clean(lead_data.get("constraints"))),
+            ("Budget band", clean(lead_data.get("budget_band"), humanize=True)),
+            ("Timeline", clean(lead_data.get("timeline"), humanize=True)),
+            ("Success criteria", clean(lead_data.get("success_criteria"))),
+        ])
+
+        # --- Qualification --------------------------------------------------
+        # Which of the four signals the team cares most about we actually have.
+        signals = (
+            ("Budget", clean(lead_data.get("budget_band"))),
+            ("Timeline", clean(lead_data.get("timeline"))),
+            ("Decision maker", clean(lead_data.get("decision_maker"))),
+            ("Pain point", clean(lead_data.get("pain_point"))),
         )
+        captured = [name for name, value in signals if value]
+        signals_text = f"{len(captured)} of {len(signals)}"
+        if captured:
+            signals_text += f"  ({', '.join(captured)})"
 
-        # Discovery block.
-        discovery_pairs: List[Tuple[str, str]] = []
-        for label, key in (
-            ("Goal", "goals"),
-            ("Current state", "current_state"),
-            ("Pain point", "pain_point"),
-            ("Constraints", "constraints"),
-            ("Budget band", "budget_band"),
-            ("Timeline", "timeline"),
-            ("Success criteria", "success_criteria"),
-        ):
-            value = _clean(lead_data.get(key))
-            if value:
-                discovery_pairs.append((label, value))
-        discovery_block = (
-            "\n".join(f"  {label:<15} {value}" for label, value in discovery_pairs)
-            or "  (no discovery details captured)"
-        )
-
-        # Qualification block. Score always shows; the other rows are hidden
-        # when empty.
-        # Build the score breakdown — Devangi asked for detail on WHY each lead scored what it did.
-        _bd_budget_raw = str(lead_data.get("budget_band") or "").strip()
-        _bd_timeline_raw = str(lead_data.get("timeline") or "").strip()
-        _bd_dm_raw = str(lead_data.get("decision_maker") or "").strip()
-        _bd_budget_pts = _bd_budget_raw if _bd_budget_raw else "(not stated)"
-        _bd_timeline_pts = _bd_timeline_raw if _bd_timeline_raw else "(not stated)"
-        _bd_dm_pts = _bd_dm_raw if _bd_dm_raw else "(not stated)"
-        score_breakdown = (
-            f"Budget: {_bd_budget_pts}  |  "
-            f"Timeline: {_bd_timeline_pts}  |  "
-            f"Decision-maker: {_bd_dm_pts}"
-        )
-        qualification_pairs: List[Tuple[str, str]] = [
+        qualification_block = self._form_rows([
             ("Score", f"{score:.0f} / 100  ({score_band})"),
-            ("Signals", score_breakdown),
-        ]
-        for label, key in (
-            ("Interested in", "service_interest"),
-            ("Decision maker", "decision_maker"),
-        ):
-            value = _clean(lead_data.get(key))
-            qualification_pairs.append((label, value or "Not provided"))
+            ("Signals captured", signals_text),
+            ("Interested in", clean(lead_data.get("service_interest"))),
+            ("Decision maker", clean(lead_data.get("decision_maker"))),
+            ("Session", admin_session_url(session_id)),
+        ])
 
-        session_url = f"https://abacus-chatbot-rito.vercel.app/admin/sessions/{session_id}"
-        qualification_pairs.append(("Session", session_url))
+        # --- Next step ------------------------------------------------------
+        visitor_name = clean(lead_data.get("name"))
+        visitor_email = clean(lead_data.get("email"))
+        visitor_company = clean(lead_data.get("company"))
 
-        qualification_block = "\n".join(
-            f"  {label:<15} {value}"
-            for label, value in qualification_pairs
+        if is_valid_email(visitor_email):
+            who = visitor_name or "the visitor"
+            next_step = f"Reach out to {who} at {visitor_email}."
+        else:
+            next_step = "Follow up once an email address has been captured."
+
+        # Optional transcript excerpt attached by the orchestrator.
+        transcript_excerpt = clean(lead_data.get("transcript_excerpt"))
+        transcript_section = (
+            f"\n\n{_SECTION_RULE}  RECENT TRANSCRIPT  {_SECTION_RULE}\n{transcript_excerpt}"
+            if transcript_excerpt
+            else ""
         )
 
-        # Optional transcript excerpt. The orchestrator can attach a
-        # `transcript_excerpt` key to `lead_data`; if present it renders below
-        # the next-step block, otherwise this section is skipped silently.
-        transcript_excerpt = _clean(lead_data.get("transcript_excerpt"))
-        transcript_section = ""
-        if transcript_excerpt:
-            transcript_section = (
-                "\n"
-                "─────  RECENT TRANSCRIPT  ─────\n"
-                f"{transcript_excerpt}\n"
-            )
-
-        visitor_name = _display(lead_data.get("name"))
-        visitor_company = _clean(lead_data.get("company"))
-
-        body = f"""A qualified prospect just finished a discovery chat on the site.
-
-─────  CONTACT  ─────
-{contact_block}
-
-─────  WHAT THEY TOLD US  ─────
-{discovery_block}
-
-─────  QUALIFICATION  ─────
-{qualification_block}
-
-─────  NEXT STEP  ─────
-Reply directly to this email to reach {visitor_name}.
-{transcript_section}"""
+        body = (
+            "A new lead has just come in through the website chat.\n"
+            "\n"
+            f"{_SECTION_RULE}  CONTACT  {_SECTION_RULE}\n"
+            f"{contact_block}\n"
+            "\n"
+            f"{_SECTION_RULE}  WHAT THEY TOLD US  {_SECTION_RULE}\n"
+            f"{discovery_block}\n"
+            "\n"
+            f"{_SECTION_RULE}  QUALIFICATION  {_SECTION_RULE}\n"
+            f"{qualification_block}\n"
+            "\n"
+            f"{_SECTION_RULE}  NEXT STEP  {_SECTION_RULE}\n"
+            f"{next_step}"
+            f"{transcript_section}"
+        )
 
         company_suffix = f" — {visitor_company}" if visitor_company else ""
-        subject = f"New lead: {visitor_name}{company_suffix}  ·  {score_band}"
+        subject = f"New lead: {visitor_name or 'Unnamed visitor'}{company_suffix}  ·  {score_band}"
 
         return await self.queue(
             to_email=to_email,
@@ -525,22 +572,26 @@ Reply directly to this email to reach {visitor_name}.
         session_id: str,
     ) -> EmailRecord:
         """Alert the account manager that a client conversation needs a human (PRD 7.7)."""
-        session_url = f"https://abacus-chatbot-rito.vercel.app/admin/sessions/{session_id}"
-        body = f"""A client conversation has been escalated from the support chat.
-
-─────  CLIENT  ─────
-  Name      {client_name}
-  Company   {client_company or '—'}
-
-─────  REASON  ─────
-{reason}
-
-─────  CONVERSATION SUMMARY  ─────
-{transcript_summary}
-
-─────  NEXT STEP  ─────
-Follow up with the client directly.
-  Session   {session_url}"""
+        client_rows = self._form_rows([
+            ("Name", self._clean(client_name)),
+            ("Company", self._clean(client_company)),
+        ])
+        body = (
+            "A client conversation has been escalated from the support chat.\n"
+            "\n"
+            f"{_SECTION_RULE}  CLIENT  {_SECTION_RULE}\n"
+            f"{client_rows}\n"
+            "\n"
+            f"{_SECTION_RULE}  REASON  {_SECTION_RULE}\n"
+            f"{reason}\n"
+            "\n"
+            f"{_SECTION_RULE}  CONVERSATION SUMMARY  {_SECTION_RULE}\n"
+            f"{transcript_summary}\n"
+            "\n"
+            f"{_SECTION_RULE}  NEXT STEP  {_SECTION_RULE}\n"
+            "Follow up with the client directly.\n"
+            f"{self._form_rows([('Session', admin_session_url(session_id))])}"
+        )
 
         return await self.queue(
             to_email=manager_email,
