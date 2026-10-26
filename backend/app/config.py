@@ -623,8 +623,7 @@ SYSTEM_PROMPT_BASE = (
 
 
 CONSENT_NOTICE = (
-    "Hi — I'm the Abacus Digital assistant. I can help with our services, "
-    "scope a project, or get you booked with the team. What can I help you with?"
+    "Hi, welcome to Abacus Digital! Whether you're looking to improve your website, streamline operations, generate more leads, or explore what's possible with AI, let's work through what matters to your business and figure out the way forward, together. Wherever you are in your journey, we're just a click away to help you move forward"
 )
 
 

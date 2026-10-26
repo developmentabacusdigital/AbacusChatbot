@@ -552,8 +552,7 @@ _COMPANY_SOURCE_URL = "https://www.abacusdigital.net/all-services"
 
 # Greeting and meta-decline templates. Plain strings: no emoji, no filler.
 _GREETING_REPLY = (
-    "Hi. What brings you to Abacus today — a question about our "
-    "services, or a project you're working on?"
+    "Hi, welcome to Abacus Digital! Whether you're looking to improve your website, streamline operations, generate more leads, or explore what's possible with AI, let's work through what matters to your business and figure out the way forward, together. Wherever you are in your journey, we're just a click away to help you move forward"
 )
 _META_DECLINE_REPLY = (
     "I don't have a persona to describe — I'm just the Abacus Digital "
@@ -3100,7 +3099,7 @@ class ChatOrchestrator:
         # Only use the template the first time. After that, reply conversationally
         # so we don't repeat the same line verbatim.
         already_greeted = any(
-            "What brings you to Abacus today" in m.get("content", "")
+            "welcome to abacus digital!" in m.get("content", "").lower()
             for m in state.messages
             if m.get("role") == "assistant"
         )
