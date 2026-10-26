@@ -500,7 +500,6 @@ The Abacus Digital team"""
 
 ─────  NEXT STEP  ─────
 Reply directly to this email to reach {visitor_name}.
-Open the session link above to read the full transcript.
 {transcript_section}"""
 
         company_suffix = f" — {visitor_company}" if visitor_company else ""
