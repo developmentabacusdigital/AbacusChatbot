@@ -560,3 +560,32 @@ if os.path.isdir(DASHBOARD_DIR):
 @app.get("/admin")
 async def admin_redirect():
     return RedirectResponse(url="/dashboard/")
+from fastapi.responses import HTMLResponse
+import html as html_lib
+
+@app.get("/admin/sessions/{session_id}", response_class=HTMLResponse)
+async def view_admin_session_html(session_id: str):
+    """Renders a simple HTML view of a chat session for email links."""
+    messages = await db.get_session_messages(session_id)
+    if not messages:
+        return "<h1>Session not found or has no messages.</h1>"
+
+    html = "<html><body style='font-family:sans-serif; max-width:800px; margin:40px auto; padding:20px; background:#f9f9f9;'>"
+    html += f"<h2>Session Transcript</h2><p style='color:#666;font-size:12px;'>ID: {session_id}</p><hr>"
+    
+    for m in messages:
+        is_bot = (m.role == "assistant")
+        name = "Abacus" if is_bot else "Visitor"
+        color = "#0a66c2" if is_bot else "#111827"
+        bg = "#ffffff" if is_bot else "#f0f4f8"
+        content = html_lib.escape(m.content).replace('\n', '<br>')
+        
+        html += f"""
+        <div style='margin-bottom:15px; padding:15px; border-radius:8px; background:{bg}; border:1px solid #e5e5e5;'>
+            <b style='color:{color};'>{name}</b>
+            <p style='margin-top:5px; line-height:1.5;'>{content}</p>
+        </div>
+        """
+        
+    html += "</body></html>"
+    return html
