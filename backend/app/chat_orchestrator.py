@@ -1057,6 +1057,7 @@ class ChatOrchestrator:
         substitutions). Running the KB-leak strip after the opener strip
         means a leaked sentence can't hide behind a stripped opener.
         """
+        text = text.replace("*", "")
         return self._enforce_first_person(
             self._strip_kb_leak(
                 self._strip_duplicate_pricing_footnote(

@@ -47,7 +47,7 @@ During the call, we'll:
 • Outline a tailored approach and timeline
 • Give you a clear picture of investment and next steps
 
-**[Get in touch with the team]({self.calendly_url})**
+**[Book a discovery call]({self.calendly_url})**
 
 The call is completely free, no obligations. We just want to make sure we're the right fit for you!"""
 
