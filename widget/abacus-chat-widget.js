@@ -6,7 +6,7 @@
  * Usage:
  *   <script src="https://your-backend.com/widget/abacus-chat-widget.js"
  *           data-api-url="https://your-backend.com"
- *           data-calendly-url="https://calendly.com/abacusdigital/discovery"
+ *           data-calendly-url="https://calendly.com/development-abacusdigital"
  *           data-mode="public">
  *   </script>
  *
@@ -360,7 +360,7 @@
 
         const bookingHref = safeUrl(options.bookingUrl);
         if (options.showBooking && bookingHref) {
-            html += `<a class="abacus-booking-btn" href="${escapeAttr(bookingHref)}" target="_blank" rel="noopener noreferrer">Get in touch with the team</a>`;
+            html += `<a class="abacus-booking-btn" href="${escapeAttr(bookingHref)}" target="_blank" rel="noopener noreferrer">Book a discovery call</a>`;
         }
 
         msgDiv.innerHTML = html + '</div>';
