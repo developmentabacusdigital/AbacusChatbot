@@ -393,6 +393,9 @@ The Abacus Digital team"""
         except (TypeError, ValueError):
             score = 0.0
 
+        if score <= 1.0:
+            score = score * 100
+            
         if score >= 80:
             score_band = "STRONG"
         elif score >= 60:
