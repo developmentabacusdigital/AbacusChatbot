@@ -2497,7 +2497,14 @@ class ChatOrchestrator:
                     )
                     intent = classification["intent"]
 
-                if self._looks_like_company_knowledge_question(routed_message):
+                # --- HARDCODED BYPASS FOR WORKS ---
+                _msg_lower = routed_message.lower()
+                if any(k in _msg_lower for k in ["your work", "your works", "portfolio", "case stud", "past project", "show me your", "examples of your"]):
+                    intent = Intent.QUESTION  # Force RAG intent to bypass the intake questionnaire
+                    company_knowledge_turn = True
+                    print("[DEBUG] Bypassing intake. Forcing RAG for works request.")
+                # -----------------------------------
+                elif self._looks_like_company_knowledge_question(routed_message):
                     intent = Intent.QUESTION
                     company_knowledge_turn = True
                 elif self._looks_like_meta_instruction(routed_message):
