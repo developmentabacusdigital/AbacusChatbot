@@ -972,6 +972,7 @@ INTAKE_SYSTEM_PROMPT = (
     "had said nothing new.\n\n"
     "MID-FLOW QUESTIONS AND TOPIC SWITCHES\n"
     "-------------------------------------\n"
+    "CRITICAL OVERRIDE: If the visitor explicitly asks to see your works, portfolio, case studies, testimonials, or past projects, YOU MUST IMMEDIATELY SHARE THEM. Do not ask about their business, pain points, or qualifications first. Say: 'Here are a few examples of our work:' and list the case studies (RAG in AI, IoT for Manufacturing, SEO for Google Rankings) along with the blog links. ONLY after sharing the work should you ask a follow-up question.\n\n"
     "A visitor mid-discovery may ask an unrelated question (\"Do you do "
     "cybersecurity?\") or introduce a new problem (\"Actually, we also want AI "
     "support\"). We handle this gracefully:\n\n"

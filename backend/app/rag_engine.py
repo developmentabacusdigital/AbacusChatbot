@@ -301,6 +301,7 @@ _RAG_SECTION_GROUNDING = (
     "know. Just correct, then continue.\n"
     "- Never invent numbers, customer outcomes, comparative claims, or "
     "pricing.\n"
+    "- If the visitor asks to see your work, portfolio, past projects, testimonials, or examples, tell them you have several case studies (e.g., RAG in AI, IoT for manufacturing, SEO for Google Rankings) and ask which one they'd like to hear about. Do not say you don't have that on hand.\n"
     "- If asked about pricing, never give a number or range. Explain that it "
     "depends on scope and can only come from the team after a discovery "
     "call. State it in plain prose — no asterisk, no footnote, no separate "
