@@ -1,5 +1,41 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "rm -rf public && git clone --depth 1 --branch main https://github.com/developmentabacusdigital/abacus-chatbot-frontend.git public && rm -rf public/.git",
+  "outputDirectory": "public",
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/health",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/widget",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/widget/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/dashboard",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/dashboard/(.*)",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/admin",
+      "destination": "/api/index.py"
+    },
+    {
+      "source": "/admin/(.*)",
+      "destination": "/api/index.py"
+    }
+  ],
   "crons": [
     {
       "path": "/api/cron/reindex",

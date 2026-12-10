@@ -13,3 +13,6 @@ backend/data/
 node_modules/
 package-lock.json
 package.json
+
+# Fetched frontend build output (built at deploy time from abacus-chatbot-frontend)
+public/
