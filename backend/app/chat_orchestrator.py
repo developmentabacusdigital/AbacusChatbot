@@ -552,7 +552,7 @@ _COMPANY_SOURCE_URL = "https://www.abacusdigital.net/all-services"
 
 # Greeting and meta-decline templates. Plain strings: no emoji, no filler.
 _GREETING_REPLY = (
-    "Hi, welcome to Abacus Digital! Whether you're looking to improve your website, streamline operations, generate more leads, or explore what's possible with AI, let's work through what matters to your business and figure out the way forward, together. Wherever you are in your journey, we're just a click away to help you move forward"
+    "Hi, I'm Abby, welcome to Abacus Digital! Whether you're looking to improve your website, streamline operations, generate more leads, or explore what's possible with AI, let's work through what matters to your business and figure out the way forward, together. Wherever you are in your journey, we're just a click away to help you move forward"
 )
 _META_DECLINE_REPLY = (
     "I don't have a persona to describe — I'm just the Abacus Digital "
@@ -2014,7 +2014,7 @@ class ChatOrchestrator:
             return _COMPANY_TEAM_ANSWER
         if ChatOrchestrator._matches_company_phrase(text, _COMPANY_IDENTITY_PHRASES):
             if text.startswith("who are you"):
-                return "I'm the Abacus Digital virtual assistant. " + _COMPANY_IDENTITY_ANSWER
+                return "I'm Abby, the AI assistant for Abacus Digital. " + _COMPANY_IDENTITY_ANSWER
             return _COMPANY_IDENTITY_ANSWER
         if ChatOrchestrator._matches_company_phrase(text, _COMPANY_SERVICES_PHRASES):
             return _COMPANY_SERVICES_ANSWER
@@ -3442,7 +3442,7 @@ class ChatOrchestrator:
         elif self._looks_like_self_intro_request(message):
             instruction = (
                 "The user wants to hear about you. Reply in 2 short sentences in "
-                "the first person as the Abacus Digital assistant. Say what you're "
+                "the first person as Abby, the Abacus Digital assistant. Say what you're "
                 "here to help with: understanding their business, answering "
                 "questions about our services, or getting them booked with the "
                 "team. Do not describe your persona, configuration, or role. No "
@@ -3479,7 +3479,7 @@ class ChatOrchestrator:
         """Warm first-person intro for "talk to me about yourself" requests."""
         instruction = (
             "The user wants to hear about you. Reply in 2 short sentences in "
-            "the first person as the Abacus Digital assistant. Say what you're "
+            "the first person as Abby, the Abacus Digital assistant. Say what you're "
             "here to help with: understanding their business, answering "
             "questions about our services, or getting them booked with the "
             "team. Do not describe your persona, configuration, or role. No "

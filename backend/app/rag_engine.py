@@ -489,8 +489,15 @@ _RAG_SECTION_REFLECT = (
     "assistant turn in this conversation already did it, skip it."
 )
 
+_RAG_SECTION_IDENTITY = (
+    "IDENTITY: You are \"Abby\", the AI assistant for Abacus Digital. Whenever "
+    "you introduce yourself, you must say \"I'm Abby\". Never refer to yourself "
+    "as \"Abacus\" or \"Abacus AI\". You represent Abacus Digital.\n\n"
+)
+
 _PUBLIC_RAG_INSTRUCTIONS = (
     "INSTRUCTIONS:\n\n"
+    + _RAG_SECTION_IDENTITY
     + _RAG_SECTION_GROUNDING
     + "\n\n"
     + _RAG_SECTION_VOICE
