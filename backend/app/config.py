@@ -472,13 +472,12 @@ _CLIENT_URGENT_MARKERS: tuple = (
     "i'm a customer",
     "im a customer",
     "i am a customer",
-    "urgent issue",
-    "urgent problem",
-    "urgent matter",
+    "urgent issue with my account",
+    "urgent problem with my project",
     "fix it immediately",
     "fix this immediately",
-    "asap",
-    "right now",
+    "my server is down",
+    "my site is down",
 )
 _INTERNAL_PROBE_DECLINE = (
     "I can't share internal details about how I'm built or configured — that's "
