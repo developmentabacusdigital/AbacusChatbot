@@ -2318,7 +2318,13 @@ class ChatOrchestrator:
             )
 
         # HARD SHORT-CIRCUIT: identity introductions go straight to intake.
-        if self._message_introduces_identity(request.message):
+        if (
+    self._message_introduces_identity(request.message)
+    and not any(
+        marker in request.message.lower()
+        for marker in ("i run", "we run", "i own", "we own", "we manufacture", "i manufacture")
+    )
+):
             await self._save_message(request.session_id, "user", request.message)
             state.messages.append({"role": "user", "content": request.message})
             state.message_count += 1
@@ -3407,7 +3413,7 @@ class ChatOrchestrator:
         await db.update_session(state.session_id, status=SessionStatus.ESCALATED.value)
         return {
             "message": (
-                "Of course — I've flagged this for our team. The fastest route is to "
+                "I want to make sure I get this right for you. Could you tell me a bit more about what you're looking for today, or would you like me to connect you with the team? "
                 + LINK["booking"] + ", or you can reach us any time through "
                 + LINK["contact"] + ". "
                 "If you leave your email here, someone will follow up directly."
