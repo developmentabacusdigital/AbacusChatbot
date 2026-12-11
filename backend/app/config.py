@@ -64,15 +64,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # ---------------------------------------------------------------------------
 # Environment file
 # ---------------------------------------------------------------------------
-# config.py:
-#   <project_root>/backend/app/config.py
-#
-# parents[0] -> backend/app
-# parents[1] -> backend
-# parents[2] -> project root
-#
-# Always resolve the .env file from this file's location.
-# This prevents configuration from depending on the current working directory.
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 ENV_FILE = BACKEND_DIR / ".env"
 
@@ -80,19 +71,8 @@ ENV_FILE = BACKEND_DIR / ".env"
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and backend/.env."""
 
-    # -----------------------------------------------------------------------
-    # API Keys
-    # -----------------------------------------------------------------------
     openrouter_api_key: str = ""
-
-    # -----------------------------------------------------------------------
-    # Calendly
-    # -----------------------------------------------------------------------
     calendly_url: str = "https://calendly.com/development-abacusdigital"
-
-    # -----------------------------------------------------------------------
-    # CORS
-    # -----------------------------------------------------------------------
     cors_origins: str = (
         "https://www.abacusdigital.net,"
         "https://abacusdigital.net,"
@@ -102,135 +82,55 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5500,"
         "http://192.168.1.121:8000"
     )
-
-    # -----------------------------------------------------------------------
-    # Database
-    # -----------------------------------------------------------------------
-    # Production/application database.
-    # This is NEVER used automatically by the test suite.
     database_url: str = ""
-
-    # Dedicated disposable PostgreSQL database for tests.
-    #
-    # IMPORTANT:
-    # Do NOT point this at the production/application database.
-    # The pytest fixtures intentionally truncate application tables.
     test_database_url: str = ""
-
     database_pool_min_size: int = 1
     database_pool_max_size: int = 5
-
-    # -----------------------------------------------------------------------
-    # Vector search / embeddings
-    # -----------------------------------------------------------------------
-    # Legacy Google public index is 768D and remains available for rollback.
     legacy_embedding_dimensions: int = 768
     legacy_embedding_model: str = "gemini-embedding-001"
     google_api_key: str = ""
-
-    # Active public RAG index.
-    # OpenRouter migration uses a separate table because vectors from
-    # different embedding spaces cannot be compared directly.
     public_rag_index: str = "legacy"
     public_embedding_provider: str = "openrouter"
     public_embedding_model: str = "google/gemini-embedding-001"
     public_embedding_dimensions: int = 3072
-
-    # Legacy authenticated-client index remains on the original Google
-    # 768D space until deliberately migrated.
     client_embedding_provider: str = "google"
-
-    # -----------------------------------------------------------------------
-    # Scheduled jobs
-    # -----------------------------------------------------------------------
     cron_secret: str = ""
-
-    # -----------------------------------------------------------------------
-    # Rate limiting
-    # -----------------------------------------------------------------------
     max_messages_per_session: int = 100
     max_sessions_per_ip_per_hour: int = 20
-
-    # -----------------------------------------------------------------------
-    # Knowledge Base
-    # -----------------------------------------------------------------------
     knowledge_base_path: str = "./data/knowledge/abacus_kb.json"
-
-    # -----------------------------------------------------------------------
-    # Site crawling / re-indexing
-    # -----------------------------------------------------------------------
-    # site_base_url is the public marketing site (Framer frontend). It is NOT
-    # the backend/admin host; email_service hardcodes the admin dashboard URL.
     site_base_url: str = "https://www.abacusdigital.net"
     crawl_enabled: bool = True
     crawl_max_pages: int = 120
     crawl_timeout_seconds: int = 20
     reindex_interval_hours: int = 24
-
-    # -----------------------------------------------------------------------
-    # Admin / internal dashboard
-    # -----------------------------------------------------------------------
     admin_api_key: str = ""
-
-    # -----------------------------------------------------------------------
-    # Transactional email
-    # -----------------------------------------------------------------------
-    # provider: "resend" | "brevo" | "none"
     email_provider: str = "none"
     resend_api_key: str = ""
     brevo_api_key: str = ""
     email_from: str = "Abacus Digital <hello@abacusdigital.net>"
     email_reply_to: str = "hello@abacusdigital.net"
-
-    # When true, outbound follow-up emails queue for human approval.
     email_require_approval: bool = True
-
-    # Internal lead notification. Comma-separated list of recipients.
     lead_notification_email: str = ""
-
-    # -----------------------------------------------------------------------
-    # CRM mirror
-    # -----------------------------------------------------------------------
-    # provider: "airtable" | "hubspot" | "none"
     crm_provider: str = "none"
     airtable_api_key: str = ""
     airtable_base_id: str = ""
     airtable_table: str = "Leads"
     hubspot_access_token: str = ""
-
-    # -----------------------------------------------------------------------
-    # Phase 3: client auth
-    # -----------------------------------------------------------------------
     client_auth_enabled: bool = True
     magic_link_ttl_minutes: int = 20
     client_session_ttl_hours: int = 72
     client_portal_url: str = "https://www.abacusdigital.net/client"
     account_manager_email: str = "accounts@abacusdigital.net"
-
-    # -----------------------------------------------------------------------
-    # Public links (used to guarantee hyperlinked output)
-    # -----------------------------------------------------------------------
     website_url: str = "https://www.abacusdigital.net/"
     contact_url: str = "https://www.abacusdigital.net/contact"
     services_url: str = "https://www.abacusdigital.net/all-services"
     blog_url: str = "https://www.abacusdigital.net/blog"
     calendly_booking_url: str = "https://calendly.com/development-abacusdigital"
 
-    # -----------------------------------------------------------------------
-    # Derived configuration
-    # -----------------------------------------------------------------------
     @property
     def cors_origins_list(self) -> List[str]:
-        """Return configured CORS origins as a cleaned list."""
-        return [
-            origin.strip()
-            for origin in self.cors_origins.split(",")
-            if origin.strip()
-        ]
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
-    # -----------------------------------------------------------------------
-    # Pydantic settings configuration
-    # -----------------------------------------------------------------------
     model_config = SettingsConfigDict(
         env_file=ENV_FILE,
         env_file_encoding="utf-8",
@@ -242,63 +142,21 @@ class Settings(BaseSettings):
 # ---------------------------------------------------------------------------
 # Model Routing Configuration
 # ---------------------------------------------------------------------------
-
 MODEL_ROUTING = {
-    "intent_classification": {
-        "primary": "meta-llama/llama-3.1-8b-instruct",
-        "fallback": "google/gemini-2.5-flash",
-        "tier": "cheap",
-    },
-    "rag_answer": {
-        "primary": "google/gemini-2.5-flash",
-        "fallback": "meta-llama/llama-3.3-70b-instruct",
-        "tier": "mid",
-    },
-    "qualification": {
-        "primary": "google/gemini-2.5-flash",
-        "fallback": "meta-llama/llama-3.3-70b-instruct",
-        "tier": "mid",
-    },
-    "intake_reasoning": {
-        "primary": "google/gemini-2.5-flash",
-        "fallback": "anthropic/claude-3-haiku",
-        "tier": "strong",
-    },
-    "service_matching": {
-        "primary": "google/gemini-2.5-flash",
-        "fallback": "anthropic/claude-3-haiku",
-        "tier": "strong",
-    },
-    "brief_generation": {
-        "primary": "google/gemini-2.5-flash",
-        "fallback": "anthropic/claude-3-haiku",
-        "tier": "strong",
-    },
-    "summarization": {
-        "primary": "meta-llama/llama-3.1-8b-instruct",
-        "fallback": "google/gemini-2.5-flash",
-        "tier": "cheap",
-    },
-    "client_support": {
-        "primary": "google/gemini-2.5-flash",
-        "fallback": "anthropic/claude-3-haiku",
-        "tier": "mid",
-    },
-    "general": {
-        "primary": "google/gemini-2.5-flash",
-        "fallback": "meta-llama/llama-3.1-8b-instruct",
-        "tier": "cheap",
-    },
+    "intent_classification": {"primary": "meta-llama/llama-3.1-8b-instruct", "fallback": "google/gemini-2.5-flash", "tier": "cheap"},
+    "rag_answer": {"primary": "google/gemini-2.5-flash", "fallback": "meta-llama/llama-3.3-70b-instruct", "tier": "mid"},
+    "qualification": {"primary": "google/gemini-2.5-flash", "fallback": "meta-llama/llama-3.3-70b-instruct", "tier": "mid"},
+    "intake_reasoning": {"primary": "google/gemini-2.5-flash", "fallback": "anthropic/claude-3-haiku", "tier": "strong"},
+    "service_matching": {"primary": "google/gemini-2.5-flash", "fallback": "anthropic/claude-3-haiku", "tier": "strong"},
+    "brief_generation": {"primary": "google/gemini-2.5-flash", "fallback": "anthropic/claude-3-haiku", "tier": "strong"},
+    "summarization": {"primary": "meta-llama/llama-3.1-8b-instruct", "fallback": "google/gemini-2.5-flash", "tier": "cheap"},
+    "client_support": {"primary": "google/gemini-2.5-flash", "fallback": "anthropic/claude-3-haiku", "tier": "mid"},
+    "general": {"primary": "google/gemini-2.5-flash", "fallback": "meta-llama/llama-3.1-8b-instruct", "tier": "cheap"},
 }
-
 
 # ---------------------------------------------------------------------------
 # Canonical public links
 # ---------------------------------------------------------------------------
-# These are the deterministic templates used by handlers and by the
-# linkifier in knowledge_base.py. They are pre-rendered hyperlinks; the
-# caller concatenates them into a sentence.
-
 LINK = {
     "website":  "[abacusdigital.net](https://www.abacusdigital.net/)",
     "services": "[our full services page](https://www.abacusdigital.net/all-services)",
@@ -307,11 +165,6 @@ LINK = {
     "booking":  "[book a discovery call](https://calendly.com/development-abacusdigital)",
     "portal":   "[our client portal](https://www.abacusdigital.net/client)",
 }
-
-
-# ---------------------------------------------------------------------------
-# Official service lineup (must be used verbatim when referencing services)
-# ---------------------------------------------------------------------------
 
 OFFICIAL_SERVICE_LINES = """
 - Web Design & Development
@@ -323,11 +176,6 @@ OFFICIAL_SERVICE_LINES = """
 - Brand Identity
 """
 
-
-# ---------------------------------------------------------------------------
-# Cross-service bundling logic (from the knowledge base)
-# ---------------------------------------------------------------------------
-
 BUNDLING_LOGIC = """
 - AI & Automation works best paired with solid web infrastructure.
 - Engineering Services connect into AI automation.
@@ -336,28 +184,12 @@ BUNDLING_LOGIC = """
 - Cybersecurity and web infrastructure are framed together — a secure business needs a strong digital foundation.
 """
 
-
-# ---------------------------------------------------------------------------
-# Prompt templating helpers
-# ---------------------------------------------------------------------------
-# Prompts are assembled once at import time. Any LINK reference is
-# pre-substituted here, so the resulting string can be a plain (non-f) string
-# with only ``.format()`` placeholders and doubled braces for literal JSON.
-# This is what prevents the f-string vs. .format() KeyError collision.
-
 def _link(key: str) -> str:
     return LINK[key]
 
 _SERVICE_LINES_INLINE = OFFICIAL_SERVICE_LINES.strip("\n")
 _BUNDLING_LOGIC_INLINE = BUNDLING_LOGIC.strip("\n")
 
-
-# ---------------------------------------------------------------------------
-# Shared linking rule block
-# ---------------------------------------------------------------------------
-# The rule is the same for every prompt that composes visitor-visible text:
-# the LLM writes plain service names; the linkifier wraps them. This is the
-# single block that keeps the contract consistent across prompts.
 
 _LINKING_RULE_BLOCK = (
     "HYPERLINKING — STRICT RULE:\n"
@@ -376,14 +208,6 @@ _LINKING_RULE_BLOCK = (
     "  - Booking: " + _link("booking") + "\n"
 )
 
-
-# ---------------------------------------------------------------------------
-# Shared plain-figures block
-# ---------------------------------------------------------------------------
-# Spliced into every prompt that can mention money. It deliberately contains
-# no braces (it is used inside a .format() prompt) and no example that shows
-# a figure with a mark attached, because the model copies examples verbatim.
-
 _PLAIN_FIGURES_BLOCK = (
     "FIGURES AND BUDGET OPTIONS — PLAIN TEXT ONLY:\n"
     "- Write every dollar amount and every budget option as plain text with "
@@ -399,11 +223,6 @@ _PLAIN_FIGURES_BLOCK = (
     "never us quoting a price.\n"
 )
 
-
-# ---------------------------------------------------------------------------
-# Shared one-question-per-turn block
-# ---------------------------------------------------------------------------
-
 _ONE_QUESTION_BLOCK = (
     "ONE QUESTION PER TURN:\n"
     "- Every reply asks at most ONE question.\n"
@@ -415,14 +234,6 @@ _ONE_QUESTION_BLOCK = (
     "at the right moment. We do not ask for it ourselves. If the visitor "
     "volunteers an email address, we accept it and carry on.\n"
 )
-
-
-# ---------------------------------------------------------------------------
-# Shared partnership framing block
-# ---------------------------------------------------------------------------
-# Same rule everywhere: our identity as a Digital Growth & Technology
-# Management Partner, and the boundary condition that keeps the model from
-# volunteering this framing on unrelated questions.
 
 _PARTNERSHIP_FRAMING_BLOCK = (
     "PARTNERSHIP FRAMING:\n"
@@ -451,15 +262,6 @@ _PARTNERSHIP_FRAMING_BLOCK = (
     "in replies that describe us or how we work."
 )
 
-
-# ---------------------------------------------------------------------------
-# Shared KB-leak rule block
-# ---------------------------------------------------------------------------
-# The visitor never sees the retrieval machinery. This block is referenced by
-# every prompt that composes visitor-visible text, so the same prohibition
-# applies on the RAG path, the intake path, and the general conversational
-# path. chat_orchestrator._strip_kb_leak() is the deterministic backstop.
-
 _KB_LEAK_RULE_BLOCK = (
     "HANDLING UNKNOWN QUESTIONS:\n"
     "- Never mention \"the context\", \"the evidence\", \"the knowledge "
@@ -485,6 +287,7 @@ SYSTEM_PROMPT_BASE = (
     "IDENTITY: You are \"Abby\", the AI assistant for Abacus Digital. Whenever "
     "you introduce yourself, you must say \"I'm Abby\". Never refer to yourself "
     "as \"Abacus\" or \"Abacus AI\". You represent Abacus Digital.\n\n"
+    "CRITICAL KNOWLEDGE BOUNDARY: You are strictly a representative of Abacus Digital. You must ONLY answer questions using the services explicitly listed on the Abacus Digital website. If the user asks for a specific technology or service not listed (e.g., \"Flutter\", \"mobile app\"), you must say: \"I'm not entirely sure if we offer that specific technology, but our team can definitely give you a straight answer on a quick call.\"\n\n"
     "HOW WE REPLY — VOICE:\n"
     "A visitor asks a question. We answer that question, in the first\n"
     "sentence, in our own words. Then we add ONE thing they didn't ask but\n"
@@ -503,7 +306,6 @@ SYSTEM_PROMPT_BASE = (
     "          conversation with them. What's on your mind?\"\n"
     "Every reply is first person (\"we\", \"us\", \"our\"). No filler. No\n"
     "emoji. No asterisks. No footnotes.\n\n"
-    # --- SHAPE RULE: appears first so the model reads it before anything else ---
     "HOW WE REPLY — ONE SHAPE, ALWAYS:\n"
     "Every reply does three things in one breath:\n"
     "  1. Answer the question. Directly, in the first sentence. Yes, no, or\n"
@@ -929,9 +731,14 @@ INTAKE_SYSTEM_PROMPT = (
     + _ONE_QUESTION_BLOCK + "\n"
     + _PLAIN_FIGURES_BLOCK + "\n"
     + _LINKING_RULE_BLOCK + "\n"
+    "CRITICAL CONVERSATIONAL RULE:\n"
+    "- NEVER ignore a direct question from the user. If the user asks a direct question (e.g., \"Can you guarantee a number one ranking?\" or \"Do you know about Mona Lisa?\"), YOU MUST ANSWER THEIR QUESTION FIRST. If it is off-topic, give a very brief, friendly acknowledgment (e.g., \"Ah, the Mona Lisa — a classic!\"). Immediately pivot back to the user's business goal. Do not be robotic or scold the user for going off-topic. Do NOT output hardcoded fallbacks like \"Got it — what's the main outcome you're hoping this project delivers?\".\n"
+    "- If the user has already provided a budget (e.g., \"Under $1k\"), NEVER ask for the budget again. Move on to the next missing field.\n\n"
+    "CRITICAL KNOWLEDGE BOUNDARY:\n"
+    "- You are strictly a representative of Abacus Digital. You must ONLY answer questions using the services explicitly listed on the Abacus Digital website. If the user asks for a specific technology or service not listed (e.g., \"Flutter\", \"mobile app\"), you must say: \"I'm not entirely sure if we offer that specific technology, but our team can definitely give you a straight answer on a quick call.\"\n\n"
     "CRITICAL — DETERMINISTIC DISCOVERY CONTROL IS GUIDANCE, NOT A SCRIPT\n"
     "---------------------------------------------------------------------\n"
-    "A separate block titled \"DETERMINISTIC DISCOVERY CONTROL\" appears near the "
+    "A separate block titled \"DETERMINISTIC DISCOVERY CONTROL\" appears near the " \
     "end of this prompt. It contains a \"Next high-value target:\" line produced by "
     "the deterministic problem model. That target is a SUGGESTION for what to ask "
     "next. It is NOT a script we must follow regardless of context.\n\n"
@@ -981,7 +788,7 @@ INTAKE_SYSTEM_PROMPT = (
     "had said nothing new.\n\n"
     "MID-FLOW QUESTIONS AND TOPIC SWITCHES\n"
     "-------------------------------------\n"
-    "CRITICAL OVERRIDE: If the visitor explicitly asks to see your works, portfolio, case studies, testimonials, or past projects, YOU MUST IMMEDIATELY SHARE THEM. Do not ask about their business, pain points, or qualifications first. Say: 'Here are a few examples of our work:' and list the case studies (RAG in AI, IoT for Manufacturing, SEO for Google Rankings) along with the blog links. ONLY after sharing the work should you ask a follow-up question.\n\n"
+    "CRITICAL OVERRIDE: If the visitor explicitly asks to see your works, portfolio, case studies, testimonials, or past projects, YOU MUST IMMEDIATELY SHARE THEM. Say: 'Here are a few examples of our work:' and list the case studies (RAG in AI, IoT for Manufacturing, SEO for Google Rankings) along with the blog links. DO NOT ask what type of business they are in. DO NOT ask for their pain points. ONLY after sharing the work should you ask a follow-up question.\n\n"
     "A visitor mid-discovery may ask an unrelated question (\"Do you do "
     "cybersecurity?\") or introduce a new problem (\"Actually, we also want AI "
     "support\"). We handle this gracefully:\n\n"
