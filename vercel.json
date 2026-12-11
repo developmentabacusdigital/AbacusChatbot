@@ -5,35 +5,43 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
     },
     {
       "source": "/health",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
+    },
+    {
+      "source": "/docs",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "/api/index"
     },
     {
       "source": "/widget",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
     },
     {
       "source": "/widget/(.*)",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
     },
     {
       "source": "/dashboard",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
     },
     {
       "source": "/dashboard/(.*)",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
     },
     {
       "source": "/admin",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
     },
     {
       "source": "/admin/(.*)",
-      "destination": "/api/index.py"
+      "destination": "/api/index"
     }
   ],
   "crons": [
