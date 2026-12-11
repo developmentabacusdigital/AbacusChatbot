@@ -16,3 +16,47 @@ package.json
 
 # Fetched frontend build output (built at deploy time from abacus-chatbot-frontend)
 public/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Logs and temporary files
+*.log
+logs/
+tmp/
+temp/
+
+# Local databases
+*.sqlite
+*.sqlite3
+*.db
+
+# Internal and obsolete files
+PRD.md
+Abacus chatbot doc.pdf
+Abacus_chatbot_doc.txt
+_debug_rag.py
+fix_braces.py
+*.broken-backup
+*_before_*.py
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
