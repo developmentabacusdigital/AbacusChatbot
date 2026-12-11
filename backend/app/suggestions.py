@@ -24,6 +24,15 @@ AUTHORITY_SUGGESTIONS = [
     "Yes, I decide", "No, someone else decides", "We decide together",
 ]
 
+BUSINESS_TYPE_SUGGESTIONS = [
+    "Software & Technology",
+    "Manufacturing & Industrial",
+    "Healthcare",
+    "Professional & Financial Services",
+    "Other / Not Listed",
+    "Not sure yet",
+]
+
 GREETING_SUGGESTIONS = [
     "See our services", "I have a project in mind", "Book a call", "Just browsing",
 ]
@@ -38,6 +47,7 @@ SELF_SERVE_SUGGESTIONS = ["Book a call", "See our services", "Ask something else
 FAREWELL_SUGGESTIONS = ["Book a call", "Ask another question"]
 
 FIELD_SUGGESTIONS: Dict[str, List[str]] = {
+    "business_type": BUSINESS_TYPE_SUGGESTIONS,
     "budget_band": BUDGET_SUGGESTIONS,
     "timeline": TIMELINE_SUGGESTIONS,
     "decision_maker": AUTHORITY_SUGGESTIONS,

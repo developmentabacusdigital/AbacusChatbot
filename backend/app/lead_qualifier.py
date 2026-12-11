@@ -174,9 +174,9 @@ Respond as a JSON object:
         # Prefer the model's own suggestions — they're generated alongside the question
         # it just asked, so they can't drift out of sync the way a field-order guess can.
         # Fall back to the field-based catalog only if the model didn't give us anything usable.
-        suggestions = clean_suggestions(parsed.get("suggested_replies"))
-        if not suggestions:
-            suggestions = suggestions_for_field(self.next_missing_field(state.qualification_data))
+        suggestions = suggestions_for_field(
+            self.next_missing_field(state.qualification_data)
+        )
 
         return {
             "response": parsed.get("response", "Could you tell me more about what you're looking for?"),

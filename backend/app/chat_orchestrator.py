@@ -317,6 +317,9 @@ _KNOWLEDGE_LEADING_FILLERS = frozenset({
 })
 
 _COMPANY_KNOWLEDGE_DIRECT_MARKERS: Tuple[str, ...] = (
+    "see our services",
+    "services",
+    "service",
     "what ai services do you provide",
     "what ai services does abacus provide",
     "what ai services does abacus digital provide",
@@ -425,6 +428,9 @@ _COMPANY_IDENTITY_PHRASES: Tuple[str, ...] = (
     "tell me about your company",
 )
 _COMPANY_SERVICES_PHRASES: Tuple[str, ...] = (
+    "see our services",
+    "services",
+    "service",
     "what services do you offer",
     "what services do you provide",
     "what services does abacus offer",
@@ -552,7 +558,7 @@ _COMPANY_SOURCE_URL = "https://www.abacusdigital.net/all-services"
 
 # Greeting and meta-decline templates. Plain strings: no emoji, no filler.
 _GREETING_REPLY = (
-    "Hi, I'm Abby, welcome to Abacus Digital! Whether you're looking to improve your website, streamline operations, generate more leads, or explore what's possible with AI, let's work through what matters to your business and figure out the way forward, together. Wherever you are in your journey, we're just a click away to help you move forward"
+    "Welcome to Abacus Digital. I'm Abby, and I can help you explore our services, discuss a business challenge, or find the right next step. What would you like help with today?"
 )
 _META_DECLINE_REPLY = (
     "I don't have a persona to describe — I'm just the Abacus Digital "
@@ -3081,6 +3087,20 @@ class ChatOrchestrator:
         if intent == Intent.PROJECT_INTAKE:
             return await self._handle_intake(message, state)
         if intent in (Intent.QUALIFICATION, Intent.GENERAL):
+            last_assistant = next(
+                (
+                    item for item in reversed(state.messages)
+                    if item.get("role") == "assistant"
+                ),
+                None,
+            )
+            if (
+                last_assistant
+                and "what kind of business are you running?"
+                in last_assistant.get("content", "").lower()
+            ):
+                return await self._handle_qualification(message, state)
+
             if (
                 looks_like_project_request(message)
                 and not self._looks_like_meta_instruction(message)
@@ -3111,7 +3131,11 @@ class ChatOrchestrator:
             if m.get("role") == "assistant"
         )
         if already_greeted:
-            return await self._conversational_reply(message, state)
+            return {
+                "message": "Hello again. How can I help you with your business today?",
+                "model_used": "template",
+                "cost": 0.0,
+            }
         return {
             "message": self._strip_forbidden_openers(_GREETING_REPLY),
             "model_used": "template",
@@ -3136,6 +3160,17 @@ class ChatOrchestrator:
         if company_question:
             company_answer = self._company_knowledge_answer(message)
             if company_answer:
+                if self._matches_company_phrase(
+                    self._normalize_knowledge_text(message),
+                    _COMPANY_SERVICES_PHRASES,
+                ):
+                    company_answer += (
+                        "\n\nTo help us understand your requirements, "
+                        "what kind of business are you running?"
+                    )
+                    response = self._company_static_response(company_answer)
+                    response["suggestions"] = suggestions_for_field("business_type")
+                    return response
                 return self._company_static_response(company_answer)
         try:
             result = await rag_engine.answer(
@@ -3383,7 +3418,22 @@ class ChatOrchestrator:
 
     async def _handle_general(self, message, state):
         if self._message_is_small_talk(message):
-            return await self._conversational_reply(message, state)
+            text = re.sub(
+                r"([a-z])\1{2,}",
+                r"\1",
+                " ".join((message or "").lower().split()).strip(" .,!?"),
+            )
+            text = re.sub(r"([a-z])\1{2,}", r"\1", text)
+            if text in {"hi", "hello", "hey", "howdy", "greetings",
+                        "good morning", "good afternoon", "good evening"}:
+                reply = "Hello again. How can I help you with your business today?"
+            elif text in {"thanks", "thank you", "cheers"}:
+                reply = "You're welcome. I can help you explore our services or discuss a business requirement."
+            elif text in {"bye", "goodbye", "see you", "talk later"}:
+                reply = "Thank you for visiting Abacus Digital. Feel free to return whenever you need assistance."
+            else:
+                reply = "Certainly. What would you like help with regarding your business?"
+            return {"message": reply, "model_used": "template", "cost": 0.0}
         if self._looks_like_meta_instruction(message):
             return await self._conversational_reply(message, state)
         rag_result = await rag_engine.answer(
@@ -3403,8 +3453,10 @@ class ChatOrchestrator:
     @staticmethod
     def _message_is_small_talk(message):
         text = " ".join((message or "").lower().split()).strip(" .,!?")
+        text = re.sub(r"([a-z])\1{2,}", r"\1", text)
         if not text:
             return True
+        text = re.sub(r"([a-z])\1{2,}", r"\1", text)
         words = text.split()
         if len(words) <= 4 and text in _SMALL_TALK_EXACT:
             return True
