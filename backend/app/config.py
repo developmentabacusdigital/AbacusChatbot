@@ -1038,13 +1038,17 @@ TRANSCRIPT_SUMMARY_PROMPT = (
     "Summarise this website chat conversation for our Abacus Digital sales team. "
     "Be factual and brief — no marketing language, no speculation about intent the "
     "visitor did not express.\n\n"
+    "Only include goals and current_state when the visitor states them explicitly. "
+    "Return null when they are absent. Do not infer business requirements.\n\n"
     "TRANSCRIPT:\n"
     "{transcript}\n\n"
     "Return ONLY a JSON object:\n"
     "{{\n"
     "  \"summary\": \"<2-3 sentences: who they appear to be, what they asked about, where the conversation ended>\",\n"
     "  \"service_interest\": \"<the official service name they showed most interest in, or null>\",\n"
-    "  \"next_step\": \"<the single most useful next action for a human, e.g. 'Send web design case studies' or 'No action - price shopper'>\"\n"
+    "  \"next_step\": \"<the single most useful next action for a human, e.g. 'Send web design case studies' or 'No action - price shopper'>\",\n"
+    "  \"goals\": \"<goals the visitor explicitly stated, or null>\",\n"
+    "  \"current_state\": \"<current setup or situation the visitor explicitly stated, or null>\"\n"
     "}}"
 )
 

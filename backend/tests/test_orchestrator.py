@@ -3,7 +3,7 @@
 import pytest
 
 from app.models import (
-    ChatRequest, SessionRecord, SessionStatus, SurfaceType, ConversationState,
+    ChatRequest, LeadRecord, SessionRecord, SessionStatus, SurfaceType, ConversationState,
 )
 from conftest import FakeRouter
 
@@ -520,6 +520,99 @@ async def test_finalize_session_writes_summary_and_next_step(orchestrator, datab
 
     # Finalizing twice must not double-write
     assert (await orchestrator.finalize_session(session_id))["finalized"] is False
+
+
+@pytest.mark.asyncio
+async def test_finalize_fills_missing_goals_and_current_state(orchestrator, database, monkeypatch):
+    from app import chat_orchestrator as mod
+    from app.models import MessageRecord
+
+    monkeypatch.setattr("app.chat_orchestrator.llm_router", FakeRouter(json_responses=[{
+        "summary": "Visitor stated clear goals.",
+        "service_interest": None,
+        "next_step": "Follow up",
+        "goals": "More qualified leads",
+        "current_state": "Old WordPress site",
+    }]))
+    async def fake_sync(session_id): return {"synced": False}
+    async def fake_notify(*args, **kwargs): return None
+    monkeypatch.setattr("app.chat_orchestrator.crm_sync.sync_session", fake_sync)
+    monkeypatch.setattr("app.chat_orchestrator.notification_service.notify_completed_or_abandoned", fake_notify)
+
+    session_id = await _new_session(database)
+    await database.save_message(MessageRecord(
+        session_id=session_id, role="user", content="we want more leads",
+    ))
+    await database.create_or_update_lead(LeadRecord(
+        session_id=session_id, name="Dana", email="dana@example.com",
+    ))
+
+    await orchestrator.finalize_session(session_id, SessionStatus.ABANDONED)
+
+    lead = await database.get_lead_by_session(session_id)
+    assert lead.goals == "More qualified leads"
+    assert lead.current_state == "Old WordPress site"
+
+
+@pytest.mark.asyncio
+async def test_finalize_never_overwrites_existing_goals_or_current_state(orchestrator, database, monkeypatch):
+    from app import chat_orchestrator as mod
+    from app.models import MessageRecord
+
+    monkeypatch.setattr("app.chat_orchestrator.llm_router", FakeRouter(json_responses=[{
+        "summary": "Summary",
+        "service_interest": None,
+        "next_step": "Follow up",
+        "goals": "Different inferred goal",
+        "current_state": "Different inferred state",
+    }]))
+    async def fake_sync(session_id): return {"synced": False}
+    async def fake_notify(*args, **kwargs): return None
+    monkeypatch.setattr("app.chat_orchestrator.crm_sync.sync_session", fake_sync)
+    monkeypatch.setattr("app.chat_orchestrator.notification_service.notify_completed_or_abandoned", fake_notify)
+
+    session_id = await _new_session(database)
+    await database.save_message(MessageRecord(
+        session_id=session_id, role="user", content="we need a new site",
+    ))
+    await database.create_or_update_lead(LeadRecord(
+        session_id=session_id, goals="Existing goal", current_state="Existing state",
+    ))
+
+    await orchestrator.finalize_session(session_id, SessionStatus.ABANDONED)
+
+    lead = await database.get_lead_by_session(session_id)
+    assert lead.goals == "Existing goal"
+    assert lead.current_state == "Existing state"
+
+
+@pytest.mark.asyncio
+async def test_finalize_ignores_null_and_empty_summary_values(orchestrator, database, monkeypatch):
+    from app import chat_orchestrator as mod
+    from app.models import MessageRecord
+
+    monkeypatch.setattr("app.chat_orchestrator.llm_router", FakeRouter(json_responses=[{
+        "summary": "Summary",
+        "service_interest": None,
+        "next_step": "Follow up",
+        "goals": None,
+        "current_state": "null",
+    }]))
+    async def fake_sync(session_id): return {"synced": False}
+    async def fake_notify(*args, **kwargs): return None
+    monkeypatch.setattr("app.chat_orchestrator.crm_sync.sync_session", fake_sync)
+    monkeypatch.setattr("app.chat_orchestrator.notification_service.notify_completed_or_abandoned", fake_notify)
+
+    session_id = await _new_session(database)
+    await database.save_message(MessageRecord(
+        session_id=session_id, role="user", content="hello",
+    ))
+
+    await orchestrator.finalize_session(session_id, SessionStatus.ABANDONED)
+
+    lead = await database.get_lead_by_session(session_id)
+    assert lead.goals is None
+    assert lead.current_state is None
 
 
 @pytest.mark.asyncio

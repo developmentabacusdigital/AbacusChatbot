@@ -130,7 +130,7 @@ from datetime import datetime
 from .models import (
     ConversationState, Intent, SessionStatus, SurfaceType,
     ChatRequest, ChatResponse, MessageRecord, LeadRecord, SessionRecord,
-    LEAD_WRITABLE_FIELDS,
+    LEAD_WRITABLE_FIELDS, has_text,
 )
 from .config import (
     CONSENT_NOTICE, SYSTEM_PROMPT_BASE, TRANSCRIPT_SUMMARY_PROMPT,
@@ -3596,6 +3596,12 @@ class ChatOrchestrator:
             }
             if summary.get("service_interest"):
                 fields["service_interest"] = summary["service_interest"]
+            existing_lead = await db.get_lead_by_session(session_id)
+            for field in ("goals", "current_state"):
+                value = summary.get(field)
+                existing_value = getattr(existing_lead, field, None) if existing_lead else None
+                if has_text(value) and not has_text(existing_value):
+                    fields[field] = value
             await db.update_lead_fields(session_id, fields)
         sync = await crm_sync.sync_session(session_id)
         self._sessions.pop(session_id, None)
@@ -3623,12 +3629,18 @@ class ChatOrchestrator:
                 "summary": f"{len(user_turns)} visitor message(s); automatic summary unavailable.",
                 "service_interest": None,
                 "next_step": "Review transcript manually",
+                "goals": None,
+                "current_state": None,
             }
         data = result["data"]
+        goals = data.get("goals")
+        current_state = data.get("current_state")
         return {
             "summary": data.get("summary"),
             "service_interest": data.get("service_interest"),
             "next_step": data.get("next_step"),
+            "goals": goals if has_text(goals) else None,
+            "current_state": current_state if has_text(current_state) else None,
         }
 
     async def sweep_abandoned(self, idle_minutes: int = 30) -> int:

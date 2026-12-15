@@ -18,6 +18,17 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
+NULL_LIKE_TEXT = frozenset({"null", "none", "undefined", "n/a", "na", "nil"})
+
+
+def has_text(value) -> bool:
+    """True only for a real, non-empty text value (not a null-like string)."""
+    if not isinstance(value, str):
+        return False
+    stripped = value.strip()
+    return bool(stripped) and stripped.lower() not in NULL_LIKE_TEXT
+
+
 # --- Enums ---
 
 class Intent(str, Enum):
@@ -114,6 +125,11 @@ class LeadRecord(BaseModel):
     timeline: Optional[str] = None
     decision_maker: Optional[bool] = None
     service_interest: Optional[str] = None
+    goals: Optional[str] = None
+    current_state: Optional[str] = None
+    constraints: Optional[str] = None
+    success_criteria: Optional[str] = None
+    current_site_url: Optional[str] = None
     qualification_score: float = 0.0
     transcript_summary: Optional[str] = None
     next_step: Optional[str] = None

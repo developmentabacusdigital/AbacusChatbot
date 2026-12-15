@@ -6,6 +6,15 @@ from app.models import (
     SessionRecord, LeadRecord, MessageRecord, ProjectBrief,
     ClientRecord, ClientProject, SessionStatus, SurfaceType,
 )
+from app.lead_qualifier import lead_qualifier
+
+INTAKE_FIELDS = {
+    "goals": "More qualified inbound leads",
+    "current_state": "Old WordPress site",
+    "constraints": "No in-house developer",
+    "success_criteria": "Ten leads per month",
+    "current_site_url": "https://example-old.test",
+}
 
 
 @pytest.mark.asyncio
@@ -81,6 +90,121 @@ async def test_lead_dedup_by_email(database):
 
     leads = await database.get_all_leads()
     assert len([l for l in leads if l.email == "repeat@example.com"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_lead_intake_fields_roundtrip_create_and_update(database):
+    session = SessionRecord()
+    await database.create_session(session)
+
+    await database.create_or_update_lead(LeadRecord(session_id=session.id, **INTAKE_FIELDS))
+    lead = await database.get_lead_by_session(session.id)
+    assert {field: getattr(lead, field) for field in INTAKE_FIELDS} == INTAKE_FIELDS
+
+    updated = {
+        "goals": "Launch a booking system",
+        "current_state": "Manual bookings",
+        "constraints": "Fixed launch date",
+        "success_criteria": "Bookings online",
+        "current_site_url": "https://new.example.test",
+    }
+    await database.update_lead_fields(session.id, updated)
+    lead = await database.get_lead_by_session(session.id)
+    assert {field: getattr(lead, field) for field in updated} == updated
+
+
+@pytest.mark.asyncio
+async def test_create_or_update_lead_preserves_intake_fields_on_merge(database):
+    first = SessionRecord()
+    await database.create_session(first)
+    await database.create_or_update_lead(LeadRecord(
+        session_id=first.id, email="merge@example.com", **INTAKE_FIELDS,
+    ))
+
+    second = SessionRecord()
+    await database.create_session(second)
+    await database.create_or_update_lead(LeadRecord(
+        session_id=second.id, email="merge@example.com",
+        goals="New explicit goal", current_state=None, constraints="",
+        success_criteria="null", current_site_url="undefined",
+    ))
+
+    lead = await database.get_lead_by_session(second.id)
+    assert lead.goals == "New explicit goal"
+    assert lead.current_state == INTAKE_FIELDS["current_state"]
+    assert lead.constraints == INTAKE_FIELDS["constraints"]
+    assert lead.success_criteria == INTAKE_FIELDS["success_criteria"]
+    assert lead.current_site_url == INTAKE_FIELDS["current_site_url"]
+
+
+@pytest.mark.asyncio
+async def test_merge_lead_does_not_overwrite_intake_fields_with_missing_values(database):
+    session = SessionRecord()
+    await database.create_session(session)
+    await database.create_or_update_lead(LeadRecord(
+        session_id=session.id, email="keep@example.com", **INTAKE_FIELDS,
+    ))
+    existing = await database._get_lead_by_email("keep@example.com")
+
+    await database._merge_lead(existing["id"], LeadRecord(
+        session_id=session.id, email="keep@example.com",
+        goals=None, current_state="", constraints="null",
+        success_criteria="None", current_site_url="   ",
+    ))
+
+    lead = await database.get_lead_by_session(session.id)
+    assert {field: getattr(lead, field) for field in INTAKE_FIELDS} == INTAKE_FIELDS
+
+
+@pytest.mark.asyncio
+async def test_update_lead_fields_keeps_existing_data_when_empty(database):
+    session = SessionRecord()
+    await database.create_session(session)
+    await database.create_or_update_lead(LeadRecord(
+        session_id=session.id, name="Dana", **INTAKE_FIELDS,
+    ))
+
+    await database.update_lead_fields(session.id, {
+        "goals": "", "current_state": "   ", "constraints": "null",
+        "success_criteria": "None", "current_site_url": "N/A",
+    })
+
+    lead = await database.get_lead_by_session(session.id)
+    assert lead.name == "Dana"
+    assert {field: getattr(lead, field) for field in INTAKE_FIELDS} == INTAKE_FIELDS
+
+
+@pytest.mark.asyncio
+async def test_migrate_is_idempotent_and_preserves_intake_data(database):
+    session = SessionRecord()
+    await database.create_session(session)
+    await database.create_or_update_lead(LeadRecord(session_id=session.id, **INTAKE_FIELDS))
+
+    await database._migrate()
+    await database._migrate()
+
+    columns = await database._pool.fetch(
+        """SELECT column_name FROM information_schema.columns
+           WHERE table_name = 'leads' AND column_name = ANY($1::text[])""",
+        list(INTAKE_FIELDS),
+    )
+    assert {row["column_name"] for row in columns} == set(INTAKE_FIELDS)
+    lead = await database.get_lead_by_session(session.id)
+    assert {field: getattr(lead, field) for field in INTAKE_FIELDS} == INTAKE_FIELDS
+
+
+def test_intake_fields_do_not_change_qualification_score():
+    base = {
+        "business_type": "manufacturing",
+        "pain_point": "No inbound leads",
+        "budget_band": "5k_to_15k",
+        "timeline": "short_term",
+        "decision_maker": True,
+        "service_interest": "Web Design & Development",
+    }
+    assert lead_qualifier.score_from_data(base) == lead_qualifier.score_from_data(
+        {**base, **INTAKE_FIELDS}
+    )
 
 
 @pytest.mark.asyncio

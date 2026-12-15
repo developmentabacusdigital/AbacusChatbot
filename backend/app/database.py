@@ -30,10 +30,14 @@ from .config import settings
 from .models import (
     SessionRecord, LeadRecord, MessageRecord, ProjectBrief, EmailRecord,
     ClientRecord, ClientProject, LeadSummary, SessionStatus, SurfaceType,
-    EmailStatus, LEAD_WRITABLE_FIELDS,
+    EmailStatus, LEAD_WRITABLE_FIELDS, has_text,
 )
 
 logger = logging.getLogger(__name__)
+
+_INTAKE_TEXT_FIELDS = (
+    "goals", "current_state", "constraints", "success_criteria", "current_site_url"
+)
 
 
 def _now() -> str:
@@ -128,6 +132,11 @@ class Database:
                 timeline TEXT,
                 decision_maker BOOLEAN,
                 service_interest TEXT,
+                goals TEXT,
+                current_state TEXT,
+                constraints TEXT,
+                success_criteria TEXT,
+                current_site_url TEXT,
                 qualification_score REAL DEFAULT 0.0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
@@ -242,6 +251,11 @@ class Database:
             "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'other'",
             "ALTER TABLE leads ADD COLUMN IF NOT EXISTS transcript_summary TEXT",
             "ALTER TABLE leads ADD COLUMN IF NOT EXISTS next_step TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS goals TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS current_state TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS constraints TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS success_criteria TEXT",
+            "ALTER TABLE leads ADD COLUMN IF NOT EXISTS current_site_url TEXT",
             "CREATE INDEX IF NOT EXISTS idx_sessions_visitor ON sessions(visitor_id)",
         ]
         for stmt in statements:
@@ -430,6 +444,9 @@ class Database:
 
     async def create_or_update_lead(self, lead: LeadRecord) -> LeadRecord:
         """Create or update a lead record. Deduplicates by email where possible."""
+        for field in _INTAKE_TEXT_FIELDS:
+            value = getattr(lead, field)
+            setattr(lead, field, value if has_text(value) else None)
         if lead.email:
             existing = await self._get_lead_by_email(lead.email)
             if existing:
@@ -440,14 +457,21 @@ class Database:
         await self._pool.execute(
             """INSERT INTO leads
                (id, session_id, name, email, phone, company, business_type,
-                pain_point, budget_band, timeline, decision_maker,
+                pain_point, goals, current_state, constraints, success_criteria,
+                current_site_url, budget_band, timeline, decision_maker,
                 service_interest, qualification_score, transcript_summary,
                 next_step, created_at, updated_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
                ON CONFLICT (session_id) DO UPDATE SET
                  name = EXCLUDED.name, email = EXCLUDED.email, phone = EXCLUDED.phone,
                  company = EXCLUDED.company, business_type = EXCLUDED.business_type,
-                 pain_point = EXCLUDED.pain_point, budget_band = EXCLUDED.budget_band,
+                 pain_point = EXCLUDED.pain_point,
+                 goals = COALESCE(EXCLUDED.goals, leads.goals),
+                 current_state = COALESCE(EXCLUDED.current_state, leads.current_state),
+                 constraints = COALESCE(EXCLUDED.constraints, leads.constraints),
+                 success_criteria = COALESCE(EXCLUDED.success_criteria, leads.success_criteria),
+                 current_site_url = COALESCE(EXCLUDED.current_site_url, leads.current_site_url),
+                 budget_band = EXCLUDED.budget_band,
                  timeline = EXCLUDED.timeline, decision_maker = EXCLUDED.decision_maker,
                  service_interest = EXCLUDED.service_interest,
                  qualification_score = EXCLUDED.qualification_score,
@@ -455,6 +479,8 @@ class Database:
                  next_step = EXCLUDED.next_step, updated_at = EXCLUDED.updated_at""",
             lead.id, lead.session_id, lead.name, lead.email, lead.phone,
             lead.company, lead.business_type, lead.pain_point,
+            lead.goals, lead.current_state, lead.constraints,
+            lead.success_criteria, lead.current_site_url,
             lead.budget_band, lead.timeline, lead.decision_maker,
             lead.service_interest, lead.qualification_score,
             lead.transcript_summary, lead.next_step,
@@ -474,9 +500,12 @@ class Database:
         updates: Dict[str, Any] = {}
         for field in ["name", "phone", "company", "business_type", "pain_point",
                       "budget_band", "timeline", "service_interest",
-                      "transcript_summary", "next_step"]:
+                      "transcript_summary", "next_step", *_INTAKE_TEXT_FIELDS]:
             val = getattr(new_lead, field)
-            if val is not None:
+            if field in _INTAKE_TEXT_FIELDS:
+                if has_text(val):
+                    updates[field] = val
+            elif val is not None:
                 updates[field] = val
         if new_lead.decision_maker is not None:
             updates["decision_maker"] = new_lead.decision_maker
@@ -515,11 +544,17 @@ class Database:
         real upsert (leads.session_id is UNIQUE) so concurrent calls for the same
         session can't race into duplicate rows the way a check-then-write would.
         """
-        clean = {
-            k: v for k, v in fields.items()
-            if k in LEAD_WRITABLE_FIELDS and v is not None
-        }
-        rejected = set(fields) - set(clean) - {k for k, v in fields.items() if v is None}
+        clean = {}
+        rejected = set()
+        for k, v in fields.items():
+            if k not in LEAD_WRITABLE_FIELDS:
+                rejected.add(k)
+                continue
+            if v is None:
+                continue
+            if k in _INTAKE_TEXT_FIELDS and not has_text(v):
+                continue
+            clean[k] = v
         if rejected:
             logger.warning(f"Rejected non-writable lead fields: {sorted(rejected)}")
         if not clean:
