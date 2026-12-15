@@ -537,6 +537,34 @@ class RAGEngine:
             return []
 
     @staticmethod
+    async def _run_evidence_validation(*, validator, query: str, draft_answer: str, evidence: List[Dict[str, Any]]) -> Dict[str, Any]:
+        fn = getattr(validator, "validate", None) or getattr(validator, "validate_answer")
+        if fn is None:
+            raise AttributeError("validator has no validate/validate_answer")
+        # Support instance/bound methods, plain functions, and monkeypatched callables.
+        raw = getattr(fn, "__func__", None)
+        attempts = [
+            lambda: fn(query=query, draft_answer=draft_answer, evidence=evidence),
+            lambda: fn(query, draft_answer, evidence),
+        ]
+        # class-level monkeypatch: unbound function stored on class but accessed as bound method
+        if raw is not None:
+            attempts.append(lambda: raw(query=query, draft_answer=draft_answer, evidence=evidence))
+            attempts.append(lambda: raw(validator, query=query, draft_answer=draft_answer, evidence=evidence))
+        else:
+            attempts.append(lambda: fn(validator, query=query, draft_answer=draft_answer, evidence=evidence))
+        last_type_error = None
+        for attempt in attempts:
+            try:
+                return await attempt()
+            except TypeError as e:
+                last_type_error = e
+                continue
+        if last_type_error is not None:
+            raise last_type_error
+        raise AttributeError("validator call failed")
+
+    @staticmethod
     def _no_answer_result() -> Dict[str, Any]:
         return {
             "answer": NO_ANSWER_RESPONSE,
@@ -755,38 +783,18 @@ class RAGEngine:
         if not draft:
             return self._no_answer_result()
 
-        # Fast path: short queries skip the validator entirely to save latency.
-        _FAST_PATH_WORDS = 6
-        _RISKY_TOKENS = ("pricing", "cost", "book", "hire", "contract", "quote", "refund")
-        _q_lower = query.lower()
-        _skip_validation = (
-            len(query.split()) <= _FAST_PATH_WORDS
-            and not any(tok in _q_lower for tok in _RISKY_TOKENS)
-        )
-
-        if _skip_validation:
-            final = {
-                "answer": draft,
-                "sources": sources[:4],
-                "source_link": source_link,
-                "model_used": result.get("model_used", "none"),
-                "cost": float(result.get("cost", 0.0) or 0.0),
-                "grounded": True,
-                "validation_status": "fast_path",
-                "validation_confidence": 0.0,
-                "validation_cost": 0.0,
-            }
-            _cache_set(query, final)
-            return final
-
-        # Merged grounding + relevance check in ONE LLM call.
-        merged = await evidence_validator.validate_answer(
-            query=query,
-            draft_answer=draft,
-            evidence=relevant,
-        )
-        status = merged["status"]
-        relevance = merged.get("relevance", "specific")
+        # Grounding validation is mandatory for all public RAG answers.
+        try:
+            validation = await self._run_evidence_validation(
+                validator=evidence_validator,
+                query=query,
+                draft_answer=draft,
+                evidence=relevant,
+            )
+        except Exception:
+            logger.exception("Evidence validation failed (fail-closed)")
+            validation = {"status": "unsupported", "confidence": 0.0, "safe_answer": "", "cost": 0.0}
+        status = (validation or {}).get("status", "unsupported")
 
         if status == "unsupported":
             return {
@@ -794,62 +802,78 @@ class RAGEngine:
                 "sources": [],
                 "source_link": None,
                 "model_used": result.get("model_used", "none"),
-                "cost": float(result.get("cost", 0.0) or 0.0) + float(merged.get("cost", 0.0) or 0.0),
+                "cost": float(result.get("cost", 0.0) or 0.0) + float((validation or {}).get("cost", 0.0) or 0.0),
                 "grounded": False,
                 "validation_status": status,
-                "validation_confidence": merged.get("confidence", 0.0),
-                "validation_cost": merged.get("cost", 0.0),
+                "validation_confidence": (validation or {}).get("confidence", 0.0),
+                "validation_cost": (validation or {}).get("cost", 0.0),
             }
 
-        answer = draft if status == "supported" else merged["safe_answer"]
+        answer = draft if status == "supported" else (validation.get("safe_answer") or "")
 
-        # If the answer is generic, regenerate once.
-        if relevance in ("generic", "partial", "off_topic"):
-            regen_instruction = (
-                "\n\nThe previous draft answered generically. Rewrite it so the "
-                "FIRST SENTENCE is about the specific subject the visitor asked "
-                "about. Then add one thing, then stop. Do not start with 'we "
-                "work across', 'we offer', or any generic company statement."
-                " Do NOT invent facts to pad the answer. If the retrieved "
-                "context doesn't give you a specific fact, ask the visitor a "
-                "question, or pivot to what you do know."
-            )
-            messages_regen = list(messages)
-            messages_regen[0] = {
-                "role": "system",
-                "content": messages[0]["content"] + regen_instruction,
-            }
+        # Optional relevance pass (best-effort). Grounding remains the gate.
+        relevance = "specific"
+        relevance_cost = 0.0
+        if status == "supported" and hasattr(evidence_validator, "validate_relevance"):
             try:
-                regen_result = await llm_router.generate(
-                    messages=messages_regen,
-                    task_type="rag_answer",
-                    temperature=0.6,
-                    max_tokens=500,
-                )
-                regen_draft = (regen_result.get("content") or "").strip()
-                if regen_draft:
-                    regen_check = await evidence_validator.validate_answer(
-                        query=query,
-                        draft_answer=regen_draft,
-                        evidence=relevant,
-                    )
-                    if regen_check["status"] == "supported":
-                        answer = regen_draft
-                        result = regen_result
-                        merged = regen_check
+                rel_fn = getattr(evidence_validator, "validate_relevance")
+                try:
+                    relevance_result = await rel_fn(query=query, draft_answer=answer, evidence=relevant)
+                except TypeError:
+                    raw = getattr(rel_fn, "__func__", None)
+                    relevance_result = await (raw(query=query, draft_answer=answer, evidence=relevant) if raw else rel_fn(evidence_validator, query=query, draft_answer=answer, evidence=relevant))
             except Exception:
-                logger.exception("Relevance regen failed")
+                relevance_result = {"relevance": "specific", "cost": 0.0}
+            relevance = (relevance_result or {}).get("relevance", "specific")
+            relevance_cost = float((relevance_result or {}).get("cost", 0.0) or 0.0)
+            if relevance in ("generic", "partial", "off_topic"):
+                regen_instruction = (
+                    "\n\nThe previous draft answered generically. Rewrite it so the "
+                    "FIRST SENTENCE is about the specific subject the visitor asked "
+                    "about. Then add one thing, then stop. Do not start with 'we "
+                    "work across', 'we offer', or any generic company statement."
+                    " Do NOT invent facts to pad the answer. If the retrieved "
+                    "context doesn't give you a specific fact, ask the visitor a "
+                    "question, or pivot to what you do know."
+                )
+                messages_regen = list(messages)
+                messages_regen[0] = {
+                    "role": "system",
+                    "content": messages[0]["content"] + regen_instruction,
+                }
+                try:
+                    regen_result = await llm_router.generate(
+                        messages=messages_regen,
+                        task_type="rag_answer",
+                        temperature=0.6,
+                        max_tokens=500,
+                    )
+                    regen_draft = (regen_result.get("content") or "").strip()
+                    if regen_draft:
+                        regen_check = await evidence_validator.validate(
+                            query=query,
+                            draft_answer=regen_draft,
+                            evidence=relevant,
+                        )
+                        relevance_cost += float(regen_check.get("cost", 0.0) or 0.0)
+                        if regen_check.get("status") == "supported":
+                            answer = regen_draft
+                            result = regen_result
+                            validation = regen_check
+                            status = "supported"
+                except Exception:
+                    logger.exception("Relevance regen failed")
 
         final = {
             "answer": answer,
             "sources": sources[:4],
             "source_link": source_link,
             "model_used": result.get("model_used", "none"),
-            "cost": float(result.get("cost", 0.0) or 0.0) + float(merged.get("cost", 0.0) or 0.0),
+            "cost": float(result.get("cost", 0.0) or 0.0) + float(validation.get("cost", 0.0) or 0.0) + relevance_cost,
             "grounded": True,
             "validation_status": status,
-            "validation_confidence": merged.get("confidence", 0.0),
-            "validation_cost": merged.get("cost", 0.0),
+            "validation_confidence": validation.get("confidence", 0.0),
+            "validation_cost": float(validation.get("cost", 0.0) or 0.0) + relevance_cost,
         }
         _cache_set(query, final)
         return final
@@ -921,25 +945,30 @@ class RAGEngine:
                 "validation_cost": 0.0,
             }
 
-        validation = await evidence_validator.validate_answer(
-            query=query,
-            draft_answer=draft,
-            evidence=relevant,
-        )
+        try:
+            _validate = getattr(evidence_validator, "validate", None) or getattr(evidence_validator, "validate_answer")
+            validation = await _validate(
+                query=query,
+                draft_answer=draft,
+                evidence=relevant,
+            )
+        except Exception:
+            logger.exception("Client evidence validation failed (fail-closed)")
+            validation = {"status": "unsupported", "confidence": 0.0, "safe_answer": "", "cost": 0.0}
 
-        if validation["status"] == "unsupported":
+        if (validation or {}).get("status", "unsupported") == "unsupported":
             return {
                 "answer": "",
                 "sources": [],
                 "model_used": result.get("model_used", "none"),
-                "cost": float(result.get("cost", 0.0) or 0.0) + float(validation.get("cost", 0.0) or 0.0),
+                "cost": float(result.get("cost", 0.0) or 0.0) + float((validation or {}).get("cost", 0.0) or 0.0),
                 "grounded": False,
                 "validation_status": "unsupported",
-                "validation_confidence": validation.get("confidence", 0.0),
-                "validation_cost": validation.get("cost", 0.0),
+                "validation_confidence": (validation or {}).get("confidence", 0.0),
+                "validation_cost": (validation or {}).get("cost", 0.0),
             }
 
-        answer = draft if validation["status"] == "supported" else validation["safe_answer"]
+        answer = draft if (validation or {}).get("status") == "supported" else ((validation or {}).get("safe_answer") or "")
 
         return {
             "answer": answer,

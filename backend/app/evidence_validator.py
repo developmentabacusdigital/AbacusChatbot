@@ -280,111 +280,21 @@ class EvidenceValidator:
         draft_answer: str,
         evidence: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
-        """Run grounding AND relevance checks in a single LLM call.
+        """Compatibility wrapper around validate().
 
-        Returns a dict with both ``status`` (grounding) and ``relevance`` keys.
-        Falls back to permissive defaults on failure.
+        Grounding validation is the required gate and must fail closed.
+        Relevance defaults to 'specific' when not separately assessed.
         """
-        if not draft_answer.strip() or not evidence:
-            return {
-                "status": "unsupported",
-                "relevance": "off_topic",
-                "confidence": 0.0,
-                "safe_answer": "",
-                "reason": "No answer or evidence.",
-                "model_used": "none",
-                "cost": 0.0,
-            }
-
-        context_parts = []
-        for index, item in enumerate(evidence, start=1):
-            text = (item.get("text") or "").strip()
-            if not text:
-                continue
-            score = item.get("score")
-            context_parts.append(
-                f"[EVIDENCE {index} | similarity={score!s}]\n{text}"
-            )
-
-        if not context_parts:
-            return {
-                "status": "unsupported",
-                "relevance": "off_topic",
-                "confidence": 0.0,
-                "safe_answer": "",
-                "reason": "No usable evidence text.",
-                "model_used": "none",
-                "cost": 0.0,
-            }
-
-        evidence_text = "\n\n---\n\n".join(context_parts)
-        prompt = (
-            f"{MERGED_VALIDATION_PROMPT}\n\n"
-            f"USER QUESTION:\n{query}\n\n"
-            f"DRAFT ANSWER:\n{draft_answer}\n\n"
-            f"RETRIEVED EVIDENCE:\n{evidence_text}"
+        result = await self.validate(
+            query=query,
+            draft_answer=draft_answer,
+            evidence=evidence,
         )
-
-        try:
-            result = await self.router.generate_json(
-                messages=[{"role": "system", "content": prompt}],
-                task_type="rag_validation",
-                temperature=0.0,
-                max_tokens=500,
-            )
-        except Exception:
-            logger.exception("Merged validation failed")
-            return {
-                "status": "supported",
-                "relevance": "specific",
-                "confidence": 0.0,
-                "safe_answer": draft_answer,
-                "reason": "Validator failed; assuming supported and specific.",
-                "model_used": "none",
-                "cost": 0.0,
-            }
-
-        data = result.get("data")
-        if not isinstance(data, dict):
-            return {
-                "status": "supported",
-                "relevance": "specific",
-                "confidence": 0.0,
-                "safe_answer": draft_answer,
-                "reason": "Validator returned no structured result.",
-                "model_used": "none",
-                "cost": 0.0,
-            }
-
-        status = str(data.get("status", "")).strip().lower()
-        if status not in {"supported", "partial", "unsupported"}:
-            status = "supported"
-
-        relevance = str(data.get("relevance", "")).strip().lower()
-        if relevance not in {"specific", "generic", "partial", "off_topic"}:
-            relevance = "specific"
-
-        try:
-            confidence = float(data.get("confidence", 0.0))
-        except (TypeError, ValueError):
-            confidence = 0.0
-        confidence = max(0.0, min(1.0, confidence))
-
-        safe_answer = str(data.get("safe_answer") or "").strip()
-        if status == "unsupported":
-            safe_answer = ""
-        elif not safe_answer and status == "supported":
-            safe_answer = draft_answer
-
-        return {
-            "status": status,
-            "relevance": relevance,
-            "confidence": confidence,
-            "safe_answer": safe_answer,
-            "reason": str(data.get("reason") or "").strip(),
-            "model_used": result.get("model_used", "unknown"),
-            "cost": float(result.get("cost", 0.0) or 0.0),
-        }
+        # normalize shape for callers that expect merged keys
+        out = dict(result)
+        out.setdefault("relevance", "specific")
+        out.setdefault("reason", "")
+        return out
     @staticmethod
     def _string_list(value: Any) -> List[str]:
         if not isinstance(value, list):

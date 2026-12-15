@@ -1401,7 +1401,10 @@ class ChatOrchestrator:
         except Exception:
             logger.exception("Anti-repetition regen failed")
             return None
-        candidate = self._polish_reply((result.get("content") or "").strip())
+        raw = (result.get("content") or "").strip()
+        if not raw or result.get("model_used") in (None, "error") or result.get("ok") is False:
+            return None
+        candidate = self._polish_reply(raw)
         if not candidate:
             return None
         if self._is_repeated_reply(state, candidate):
@@ -1489,15 +1492,13 @@ class ChatOrchestrator:
     async def _prime_from_visitor_memory(
         self, state: ConversationState, visitor_id: str, session_id: str
     ) -> None:
-        # Dev-guard: skip visitor-memory priming during local testing.
-        # Production should replace this with a real "returning visitor" signal.
-        return
         memory = await db.get_visitor_memory(visitor_id, exclude_session_id=session_id)
         known = memory.get("known_fields") or {}
         if known:
             state.qualification_data.update({k: v for k, v in known.items() if v})
         if memory.get("email"):
             state.email_capture_asked = True
+            state.email_capture_pending = False
         summaries = memory.get("summaries") or []
         if summaries:
             state.visitor_memory = (
@@ -2440,19 +2441,25 @@ class ChatOrchestrator:
                 booking_url=booking_data.get("booking_url"),
             )
 
-        if email_in_message and not state.booking_email_pending:
+        if email_in_message and not state.booking_email_pending and not state.email_capture_pending:
+            # Store email; if message is only the email, ack deterministically.
+            # If there's real content too, store email and continue routing.
+            from .email_capture import strip_email as _strip_email
+            leftover_email_text = _strip_email(request.message, email_in_message).strip()
             await db.update_lead_fields(request.session_id, {"email": email_in_message})
             state.qualification_data["email"] = email_in_message
-            ack = (
-                "Thanks — I've saved that. Whenever you're ready, you can "
-                + LINK["booking"] + " with our team."
-            )
-            response = await self._reply_deterministic(
-                request, state,
-                reply=ack, intent="general", model_used="email_saved_ack",
-            )
-            await self._maybe_notify_new_lead(state)
-            return response
+            if len(leftover_email_text.split()) < 3:
+                ack = (
+                    "Thanks - I've saved that. Whenever you're ready, you can "
+                    + LINK["booking"] + " with our team."
+                )
+                response = await self._reply_deterministic(
+                    request, state,
+                    reply=ack, intent="general", model_used="email_saved_ack",
+                )
+                await self._maybe_notify_new_lead(state)
+                return response
+            # else: keep going so the real content is routed normally
 
         await self._save_message(request.session_id, "user", request.message)
         state.messages.append({"role": "user", "content": request.message})
@@ -2723,6 +2730,7 @@ class ChatOrchestrator:
             # once with an explicit instruction to add the tail.
             if (
                 (response_data.get("model_used") or "") not in _DETERMINISTIC_MODELS
+                and getattr(llm_router, 'configured', True)
                 and not self._reply_has_shape(response_data["message"])
             ):
                 shape_instruction = (
@@ -2747,11 +2755,11 @@ class ChatOrchestrator:
                         temperature=0.6,
                         max_tokens=250,
                     )
-                    shaped = self._polish_reply(
-                        (shape_result.get("content") or "").strip()
-                    )
-                    if shaped and self._reply_has_shape(shaped):
-                        response_data["message"] = shaped
+                    shaped_raw = (shape_result.get("content") or "").strip()
+                    if shaped_raw and shape_result.get("model_used") not in (None, "error") and shape_result.get("ok", True):
+                        shaped = self._polish_reply(shaped_raw)
+                        if shaped and self._reply_has_shape(shaped):
+                            response_data["message"] = shaped
                 except Exception:
                     logger.exception("Shape-guard regen failed")
 
@@ -2759,7 +2767,7 @@ class ChatOrchestrator:
             # and the reply only addressed some, regenerate once with the missed
             # questions named. One clause per question keeps the reply tight.
             compound_qs = self._compound_question_parts(request.message)
-            if len(compound_qs) >= 2:
+            if len(compound_qs) >= 2 and getattr(llm_router, 'configured', True):
                 missing = self._reply_covers_questions(response_data["message"], compound_qs)
                 if missing:
                     compound_instruction = (
@@ -2782,11 +2790,11 @@ class ChatOrchestrator:
                             temperature=0.5,
                             max_tokens=400,
                         )
-                        compound_candidate = self._polish_reply(
-                            (compound_result.get("content") or "").strip()
-                        )
-                        if compound_candidate and not self._reply_covers_questions(compound_candidate, compound_qs):
-                            response_data["message"] = compound_candidate
+                        compound_raw = (compound_result.get("content") or "").strip()
+                        if compound_raw and compound_result.get("model_used") not in (None, "error") and compound_result.get("ok", True):
+                            compound_candidate = self._polish_reply(compound_raw)
+                            if compound_candidate and not self._reply_covers_questions(compound_candidate, compound_qs):
+                                response_data["message"] = compound_candidate
                     except Exception:
                         logger.exception("Compound-question regen failed")
 
@@ -2794,6 +2802,7 @@ class ChatOrchestrator:
             # and are never regenerated.
             if (
                 (response_data.get("model_used") or "") not in _DETERMINISTIC_MODELS
+                and getattr(llm_router, 'configured', True)
                 and self._is_repeated_reply(state, response_data["message"])
             ):
                 alternative = await self._regenerate_without_repetition(
@@ -3003,6 +3012,8 @@ class ChatOrchestrator:
         if state.title_generated or state.message_count < TITLE_MIN_MESSAGE_COUNT:
             return None
         state.title_generated = True
+        if not getattr(llm_router, 'configured', True):
+            return None
         transcript = "\n".join(
             f"{m['role'].upper()}: {m['content'][:300]}" for m in state.messages[:6]
         )
@@ -3015,7 +3026,7 @@ class ChatOrchestrator:
             temperature=0.4,
             max_tokens=24,
         )
-        if not result.get("ok", True):
+        if not result.get("ok", True) or result.get("model_used") in (None, "error"):
             return None
         title = self._clean_title(result.get("content", ""))
         if not title:
