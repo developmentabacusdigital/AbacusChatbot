@@ -102,6 +102,16 @@ class ClientSupport:
             # The escalation record is already saved; email failure must not lose it
             logger.error(f"Escalation email failed for session {state.session_id}: {e}")
 
+        try:
+            from .notification_service import notification_service
+            await notification_service.notify_escalation(
+                state.session_id,
+                reason=reason,
+                source="authenticated_client",
+            )
+        except Exception:
+            logger.exception("Failed to queue team escalation notification for %s", state.session_id)
+
         return {
             "message": ESCALATION_MESSAGE.format(manager_email=manager),
             "sources": [],

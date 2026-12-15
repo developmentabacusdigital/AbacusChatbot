@@ -22,6 +22,7 @@ TABLES = [
     "leads",
     "briefs",
     "emails",
+    "notification_events",
     "escalations",
     "client_projects",
     "magic_links",

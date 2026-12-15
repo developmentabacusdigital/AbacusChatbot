@@ -224,6 +224,26 @@ class Database:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS notification_events (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                recipient_email TEXT NOT NULL,
+                status TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}',
+                provider_message_id TEXT,
+                last_error TEXT,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 6,
+                next_retry_at TEXT,
+                claimed_at TEXT,
+                accepted_at TEXT,
+                failed_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(session_id, event_type, recipient_email)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
             CREATE INDEX IF NOT EXISTS idx_leads_session ON leads(session_id);
             CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
@@ -233,6 +253,8 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_emails_status ON emails(status);
             CREATE INDEX IF NOT EXISTS idx_projects_client ON client_projects(client_id);
             CREATE INDEX IF NOT EXISTS idx_client_sessions_client ON client_sessions(client_id);
+            CREATE INDEX IF NOT EXISTS idx_notification_events_status_retry ON notification_events(status, next_retry_at);
+            CREATE INDEX IF NOT EXISTS idx_notification_events_session ON notification_events(session_id);
         """)
 
     async def _migrate(self):
@@ -812,6 +834,119 @@ class Database:
         )
         return esc_id
 
+    # --- Notification events ---
+
+    async def create_notification_event(
+        self,
+        *,
+        session_id: str,
+        event_type: str,
+        recipient_email: str,
+        payload: Dict[str, Any],
+        max_attempts: int = 6,
+    ) -> Optional[Dict[str, Any]]:
+        now = _now()
+        event_id = str(uuid.uuid4())
+        row = await self._pool.fetchrow(
+            """INSERT INTO notification_events
+                   (id, session_id, event_type, recipient_email, status, payload, attempt_count, max_attempts,
+                    next_retry_at, created_at, updated_at)
+                 VALUES ($1,$2,$3,$4,'pending',$5,0,$6,$7,$8,$8)
+                 ON CONFLICT (session_id, event_type, recipient_email) DO NOTHING
+                 RETURNING *""",
+            event_id, session_id, event_type, recipient_email, json.dumps(payload or {}), max_attempts, now, now,
+        )
+        return dict(row) if row else None
+
+    async def claim_notification_event_by_id(self, event_id: str, stale_processing_seconds: int = 900) -> Optional[Dict[str, Any]]:
+        now = _now()
+        stale_before = (datetime.utcnow() - timedelta(seconds=stale_processing_seconds)).isoformat()
+        row = await self._pool.fetchrow(
+            """UPDATE notification_events
+                   SET status='processing', claimed_at=$2, updated_at=$2,
+                       attempt_count = attempt_count + 1
+                 WHERE id=$1
+                   AND (
+                        (status='pending' AND (next_retry_at IS NULL OR next_retry_at <= $2) AND attempt_count < max_attempts)
+                        OR (status='processing' AND claimed_at IS NOT NULL AND claimed_at < $3)
+                        OR (status='failed' AND next_retry_at IS NOT NULL AND next_retry_at <= $2 AND attempt_count < max_attempts)
+                   )
+                 RETURNING *""",
+            event_id, now, stale_before,
+        )
+        return dict(row) if row else None
+
+    async def claim_pending_notification_events(self, limit: int = 20, stale_processing_seconds: int = 900) -> List[Dict[str, Any]]:
+        """Atomically claim due notification events for worker processing.
+
+        Uses a transaction + FOR UPDATE SKIP LOCKED so concurrent workers cannot
+        claim the same row. Eligibility/retry/stale rules match
+        claim_notification_event_by_id().
+        """
+        now = _now()
+        stale_before = (datetime.utcnow() - timedelta(seconds=stale_processing_seconds)).isoformat()
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                rows = await conn.fetch(
+                    """WITH candidates AS (
+                            SELECT id FROM notification_events
+                            WHERE (status='pending' AND (next_retry_at IS NULL OR next_retry_at <= $1) AND attempt_count < max_attempts)
+                               OR (status='failed' AND next_retry_at IS NOT NULL AND next_retry_at <= $1 AND attempt_count < max_attempts)
+                               OR (status='processing' AND claimed_at IS NOT NULL AND claimed_at < $2)
+                            ORDER BY created_at ASC
+                            LIMIT $3
+                            FOR UPDATE SKIP LOCKED
+                         )
+                         UPDATE notification_events n
+                            SET status='processing', claimed_at=$1, updated_at=$1,
+                                attempt_count = n.attempt_count + 1
+                           FROM candidates c
+                          WHERE n.id = c.id
+                        RETURNING n.*""",
+                    now, stale_before, limit,
+                )
+        return [dict(r) for r in rows]
+
+    async def mark_notification_event_accepted(self, event_id: str, provider_message_id: str = "") -> None:
+        now = _now()
+        await self._pool.execute(
+            """UPDATE notification_events
+                   SET status='accepted', provider_message_id=$2, accepted_at=$3, updated_at=$3,
+                       last_error=NULL, next_retry_at=NULL, claimed_at=NULL
+                 WHERE id=$1""",
+            event_id, provider_message_id or None, now,
+        )
+
+    async def mark_notification_event_failed(self, event_id: str, error: str, next_retry_at: Optional[str], *, max_attempts: Optional[int] = None, attempt_count: Optional[int] = None) -> None:
+        now = _now()
+        status = 'failed' if next_retry_at else 'dead_letter'
+        # guard: never schedule retries beyond configured max attempts
+        if next_retry_at and max_attempts is not None and attempt_count is not None and attempt_count >= max_attempts:
+            status = 'dead_letter'
+            next_retry_at = None
+        await self._pool.execute(
+            """UPDATE notification_events
+                   SET status=$2, last_error=$3, next_retry_at=$4, updated_at=$5,
+                       failed_at=$5, claimed_at=NULL
+                 WHERE id=$1""",
+            event_id, status, (error or "")[:1000], next_retry_at, now,
+        )
+
+    async def get_notification_events_for_session(self, session_id: str) -> List[Dict[str, Any]]:
+        rows = await self._pool.fetch(
+            """SELECT * FROM notification_events WHERE session_id=$1 ORDER BY created_at ASC""",
+            session_id,
+        )
+        out = []
+        for row in rows:
+            d = dict(row)
+            try:
+                d["payload"] = json.loads(d.get("payload") or "{}")
+            except Exception:
+                pass
+            out.append(d)
+        return out
+
     async def get_escalations(self, resolved: bool = False, limit: int = 50) -> List[Dict[str, Any]]:
         rows = await self._pool.fetch(
             "SELECT * FROM escalations WHERE resolved = $1 ORDER BY created_at DESC LIMIT $2",
@@ -950,6 +1085,7 @@ class Database:
         for table, col in [
             ("messages", "session_id"), ("leads", "session_id"),
             ("briefs", "session_id"), ("emails", "session_id"),
+            ("notification_events", "session_id"),
             ("escalations", "session_id"), ("sessions", "id"),
         ]:
             status = await self._pool.execute(f"DELETE FROM {table} WHERE {col} = $1", session_id)

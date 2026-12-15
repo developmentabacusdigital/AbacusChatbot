@@ -169,7 +169,16 @@ class EmailService:
         await db.save_email(record)
         return record
 
+    @staticmethod
+    def _split_body(body: str) -> Tuple[str, str]:
+        marker = "\n\n<!--HTML-->\n"
+        if marker in (body or ""):
+            text, html_body = body.split(marker, 1)
+            return text, html_body
+        return body or "", EmailService._to_html(body or "")
+
     async def _send_resend(self, record: EmailRecord) -> str:
+        text_body, html_body = self._split_body(record.body)
         resp = await self._client.post(
             "https://api.resend.com/emails",
             headers={"Authorization": f"Bearer {settings.resend_api_key}"},
@@ -178,14 +187,15 @@ class EmailService:
                 "to": [record.to_email],
                 "reply_to": settings.email_reply_to,
                 "subject": record.subject,
-                "html": self._to_html(record.body),
-                "text": record.body,
+                "html": html_body,
+                "text": text_body,
             },
         )
         resp.raise_for_status()
         return resp.json().get("id", "")
 
     async def _send_brevo(self, record: EmailRecord) -> str:
+        text_body, html_body = self._split_body(record.body)
         name, address = self._parse_from(settings.email_from)
         resp = await self._client.post(
             "https://api.brevo.com/v3/smtp/email",
@@ -195,8 +205,8 @@ class EmailService:
                 "replyTo": {"email": settings.email_reply_to},
                 "to": [{"email": record.to_email}],
                 "subject": record.subject,
-                "htmlContent": self._to_html(record.body),
-                "textContent": record.body,
+                "htmlContent": html_body,
+                "textContent": text_body,
             },
         )
         resp.raise_for_status()

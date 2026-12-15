@@ -88,6 +88,11 @@ async def lifespan(app: FastAPI):
     # which relies on the /api/cron/* endpoints below instead.
     indexer.start_scheduler()
     crm_sync.start_scheduler()
+    try:
+        from .notification_service import notification_service
+        await notification_service.process_pending(limit=20)
+    except Exception as e:
+        logger.error(f"Startup notification retry sweep failed: {e}")
     sweep_task = None if os.environ.get("VERCEL") else asyncio.create_task(_sweep_loop())
 
     logger.info("🤖 Abacus Digital Chatbot is ready!")
@@ -543,9 +548,12 @@ async def cron_crm_sync():
 @app.get("/api/cron/sweep", dependencies=[Depends(require_cron)])
 async def cron_sweep():
     """Finalize abandoned sessions and purge expired auth tokens."""
+    from .notification_service import notification_service
+
     finalized = await chat_orchestrator.sweep_abandoned(ABANDON_AFTER_MINUTES)
     purged = await db.purge_expired_tokens()
-    return {"sessions_finalized": finalized, "tokens_purged": purged}
+    notifications = await notification_service.process_pending(limit=50)
+    return {"sessions_finalized": finalized, "tokens_purged": purged, "notifications": notifications}
 
 
 # ========== Static files ==========

@@ -166,6 +166,7 @@ from .suggestions import (
 )
 from .crm_sync import crm_sync
 from .database import db
+from .notification_service import notification_service
 
 logger = logging.getLogger(__name__)
 
@@ -3411,6 +3412,14 @@ class ChatOrchestrator:
             transcript_summary=client_support.transcript_digest(state),
         )
         await db.update_session(state.session_id, status=SessionStatus.ESCALATED.value)
+        try:
+            await notification_service.notify_escalation(
+                state.session_id,
+                reason="Prospect asked to speak with a human",
+                source="public_handoff",
+            )
+        except Exception:
+            logger.exception("Failed to queue escalation notification for %s", state.session_id)
         return {
             "message": (
                 "I want to make sure I get this right for you. Could you tell me a bit more about what you're looking for today, or would you like me to connect you with the team? "
@@ -3578,9 +3587,10 @@ class ChatOrchestrator:
             return {"finalized": False, "reason": "unknown session"}
         if session.ended_at:
             return {"finalized": False, "reason": "already finalized"}
+        status_value = status.value if isinstance(status, SessionStatus) else str(status)
         await db.update_session(
             session_id,
-            status=status.value,
+            status=status_value,
             ended_at=datetime.utcnow().isoformat(),
         )
         summary = await self._summarize_session(session_id)
@@ -3603,7 +3613,17 @@ class ChatOrchestrator:
                 if has_text(value) and not has_text(existing_value):
                     fields[field] = value
             await db.update_lead_fields(session_id, fields)
-        sync = await crm_sync.sync_session(session_id)
+        try:
+            await notification_service.notify_completed_or_abandoned(
+                session_id, final_status=status_value
+            )
+        except Exception:
+            logger.exception("Failed to queue completion/abandonment notification for %s", session_id)
+        try:
+            sync = await crm_sync.sync_session(session_id)
+        except Exception as e:
+            logger.error(f"CRM sync failed during finalization for {session_id}: {e}")
+            sync = {"synced": False, "reason": str(e)[:300]}
         self._sessions.pop(session_id, None)
         return {"finalized": True, "summary": summary, "crm": sync}
 
