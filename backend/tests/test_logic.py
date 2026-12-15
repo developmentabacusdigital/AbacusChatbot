@@ -32,6 +32,146 @@ def test_extract_json_returns_none_on_garbage():
     assert extract_json("") is None
 
 
+# --- Model routing catalog (retired OpenRouter IDs replaced) ---
+
+RETIRED_MODELS = {"google/gemini-2.5-flash", "anthropic/claude-3-haiku"}
+
+
+def test_model_routing_uses_no_retired_models():
+    from app.config import MODEL_ROUTING
+    used = {m for r in MODEL_ROUTING.values() for m in (r["primary"], r["fallback"])}
+    assert not (used & RETIRED_MODELS)
+
+
+def test_model_routing_keeps_structure_tiers_and_llama_models():
+    from app.config import MODEL_ROUTING
+    assert set(MODEL_ROUTING) == {
+        "intent_classification", "rag_answer", "qualification", "intake_reasoning",
+        "service_matching", "brief_generation", "summarization", "client_support", "general",
+    }
+    expected_tiers = {
+        "intent_classification": "cheap", "rag_answer": "mid", "qualification": "mid",
+        "intake_reasoning": "strong", "service_matching": "strong", "brief_generation": "strong",
+        "summarization": "cheap", "client_support": "mid", "general": "cheap",
+    }
+    for task, route in MODEL_ROUTING.items():
+        assert set(route) == {"primary", "fallback", "tier"}
+        assert route["tier"] == expected_tiers[task]
+        assert route["primary"] != route["fallback"]
+    assert MODEL_ROUTING["intent_classification"]["primary"] == "meta-llama/llama-3.1-8b-instruct"
+    assert MODEL_ROUTING["rag_answer"]["fallback"] == "meta-llama/llama-3.3-70b-instruct"
+    assert MODEL_ROUTING["summarization"]["primary"] == "meta-llama/llama-3.1-8b-instruct"
+    assert MODEL_ROUTING["general"]["fallback"] == "meta-llama/llama-3.1-8b-instruct"
+
+
+def test_model_routing_uses_replacement_ids():
+    from app.config import MODEL_ROUTING
+    flash = "google/gemini-3.5-flash"
+    lite = "google/gemini-3.5-flash-lite"
+    haiku = "anthropic/claude-haiku-4.5"
+    assert MODEL_ROUTING["general"]["primary"] == lite
+    assert MODEL_ROUTING["intent_classification"]["fallback"] == lite
+    assert MODEL_ROUTING["summarization"]["fallback"] == lite
+    for task in ("rag_answer", "qualification", "intake_reasoning", "service_matching", "brief_generation", "client_support"):
+        assert MODEL_ROUTING[task]["primary"] == flash
+    for task in ("intake_reasoning", "service_matching", "brief_generation", "client_support"):
+        assert MODEL_ROUTING[task]["fallback"] == haiku
+
+
+@pytest.mark.asyncio
+async def test_generate_json_escalates_to_fallback_on_malformed_output(monkeypatch):
+    from app import llm_router as router_module
+    from app.config import MODEL_ROUTING
+    router = router_module.LLMRouter()
+    router.api_key = "test-key"
+    calls = []
+
+    async def fake_call_model(model, **kwargs):
+        calls.append(model)
+        if len(calls) == 1:
+            return {"content": "not json", "model_used": model, "cost": 0.01, "usage": {}, "ok": True}
+        return {"content": '{"ok": true}', "model_used": model, "cost": 0.02, "usage": {}, "ok": True}
+
+    monkeypatch.setattr(router, "_call_model", fake_call_model)
+    result = await router.generate_json([{"role": "user", "content": "hi"}], task_type="qualification")
+    assert calls == [MODEL_ROUTING["qualification"]["primary"], MODEL_ROUTING["qualification"]["fallback"]]
+    assert result["data"] == {"ok": True}
+    assert result["model_used"] == MODEL_ROUTING["qualification"]["fallback"]
+    assert result["cost"] == pytest.approx(0.03)
+
+
+@pytest.mark.asyncio
+async def test_generate_json_returns_error_when_both_models_fail(monkeypatch):
+    from app import llm_router as router_module
+    router = router_module.LLMRouter()
+    router.api_key = "test-key"
+    calls = []
+
+    async def fake_call_model(model, **kwargs):
+        calls.append(model)
+        return None
+
+    monkeypatch.setattr(router, "_call_model", fake_call_model)
+    result = await router.generate_json([{"role": "user", "content": "hi"}], task_type="intake_reasoning")
+    assert len(calls) == 2
+    assert result["data"] is None
+    assert result["model_used"] == "error"
+    assert result["raw"] == ""
+
+
+@pytest.mark.asyncio
+async def test_generate_streaming_parses_mocked_sse_chunks(monkeypatch):
+    from app import llm_router as router_module
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        async def aiter_lines(self):
+            lines = [
+                ': keep-alive',
+                'data: {"choices": [{"delta": {"content": "Hello"}}]}',
+                'data: {"choices": [{"delta": {"content": " world"}}]}',
+                'data: not json',
+                'data: {"choices": [{"delta": {}}]}',
+                'data: [DONE]',
+                'data: {"choices": [{"delta": {"content": "ignored"}}]}',
+            ]
+            for line in lines:
+                yield line
+
+    class FakeStreamContext:
+        async def __aenter__(self):
+            return FakeResponse()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class FakeClient:
+        def stream(self, method, url, json=None):
+            assert json["stream"] is True
+            return FakeStreamContext()
+
+    router = router_module.LLMRouter()
+    router._client = FakeClient()
+    chunks = [c async for c in router.generate_streaming([{"role": "user", "content": "hi"}], task_type="rag_answer")]
+    assert chunks == ["Hello", " world"]
+
+
+@pytest.mark.asyncio
+async def test_generate_streaming_yields_safe_message_on_error(monkeypatch):
+    from app import llm_router as router_module
+
+    class FakeClient:
+        def stream(self, method, url, json=None):
+            raise RuntimeError("boom")
+
+    router = router_module.LLMRouter()
+    router._client = FakeClient()
+    chunks = [c async for c in router.generate_streaming([{"role": "user", "content": "hi"}])]
+    assert chunks == ["I'm having trouble right now. Please try again."]
+
+
 # --- Intent fast-path ---
 
 @pytest.mark.asyncio
