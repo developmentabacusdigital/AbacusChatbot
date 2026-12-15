@@ -319,8 +319,6 @@ _KNOWLEDGE_LEADING_FILLERS = frozenset({
 
 _COMPANY_KNOWLEDGE_DIRECT_MARKERS: Tuple[str, ...] = (
     "see our services",
-    "services",
-    "service",
     "what ai services do you provide",
     "what ai services does abacus provide",
     "what ai services does abacus digital provide",
@@ -1800,7 +1798,7 @@ class ChatOrchestrator:
         text = " ".join((message or "").lower().split()).strip(" ?!.,")
         if not text:
             return False
-        return any(p in text for p in _SELF_INTRO_PROBES)
+        return any(re.search(r"\b" + re.escape(p) + r"\b", text) for p in _SELF_INTRO_PROBES)
 
     @staticmethod
     def _message_introduces_identity(message: str) -> bool:
@@ -1821,7 +1819,7 @@ class ChatOrchestrator:
         if not text:
             return False
         words = text.split()
-        if len(words) < 3:
+        if len(words) < 2:
             return False
         if text.strip(" .,!?") in _GREETING_ONLY:
             return False
@@ -1988,7 +1986,7 @@ class ChatOrchestrator:
         text = ChatOrchestrator._normalize_knowledge_text(message)
         if not text:
             return False
-        if any(marker in text for marker in _COMPANY_KNOWLEDGE_DIRECT_MARKERS):
+        if any(re.search(r"\b" + re.escape(marker) + r"\b", text) for marker in _COMPANY_KNOWLEDGE_DIRECT_MARKERS):
             return True
         if not text.startswith(_COMPANY_CAPABILITY_PREFIXES):
             return False
@@ -2479,6 +2477,13 @@ class ChatOrchestrator:
         )
         intent = classification["intent"]
         explicit_action = self._explicit_action_for_intent(intent)
+
+        if state.booking_email_pending and (
+            (state.qualification_data or {}).get("email")
+            or (state.intake_data or {}).get("email")
+        ):
+            state.booking_email_pending = False
+            state.email_capture_pending = False
 
         if state.booking_email_pending:
             message_lower = (request.message or "").lower().strip()
