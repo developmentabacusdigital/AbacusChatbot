@@ -31,9 +31,16 @@ logger = logging.getLogger(__name__)
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[a-zA-Z]{2,}$")
 
 # The admin dashboard lives on the backend deployment, NOT on the Framer
-# frontend, so this is deliberately hardcoded and never derived from
-# settings.site_base_url.
+# frontend. The base URL is configurable via settings.admin_session_url_base;
+# the constant remains the production default and a fallback for tests.
 ADMIN_SESSION_URL_BASE = "https://abacus-chatbot-rito.vercel.app/admin/sessions"
+
+def _admin_session_url_base() -> str:
+    base = getattr(settings, "admin_session_url_base", "") or ADMIN_SESSION_URL_BASE
+    base = str(base or "").strip()
+    if not base:
+        base = ADMIN_SESSION_URL_BASE
+    return base.rstrip("/")
 
 NOT_PROVIDED = "(Not provided)"
 _LABEL_WIDTH = 18  # widest label is "Success criteria" (16) -> always 2+ spaces of padding
@@ -50,7 +57,7 @@ def admin_session_url(session_id: Optional[str]) -> str:
     sid = str(session_id).strip() if session_id is not None else ""
     if not sid or sid.lower() == "none":
         return NOT_PROVIDED
-    return f"{ADMIN_SESSION_URL_BASE}/{sid}"
+    return f"{_admin_session_url_base()}/{sid}"
 
 
 class EmailService:

@@ -84,6 +84,7 @@ class Settings(BaseSettings):
     )
     database_url: str = ""
     test_database_url: str = ""
+    admin_session_url_base: str = "https://abacus-chatbot-rito.vercel.app/admin/sessions"
     database_pool_min_size: int = 1
     database_pool_max_size: int = 5
     legacy_embedding_dimensions: int = 768
