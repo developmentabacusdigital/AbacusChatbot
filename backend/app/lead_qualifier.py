@@ -78,30 +78,29 @@ class LeadQualifier:
         for msg in state.messages[-10:]:
             conv_text += f"{msg['role'].upper()}: {msg['content']}\n"
 
+        # Merge known facts from intake_data so we never re-ask already-supplied details.
+        known_data = dict(state.intake_data or {})
+        for k, v in (state.qualification_data or {}).items():
+            if v not in (None, "", "null"):
+                known_data[k] = v
+
         # Ask LLM to continue qualification AND extract data
-        system_prompt = f"""You are qualifying a lead for Abacus Digital. Be conversational and natural — NOT a rigid form.
+        system_prompt = f"""You are Abby, representing Abacus Digital. Be conversational, warm, and natural — NOT a rigid form.
 
-Current collected data:
-{json.dumps(state.qualification_data, indent=2)}
+Current collected data (NEVER ask for any field already listed here):
+{json.dumps(known_data, indent=2)}
 
-Fields still needed (only ask about missing ones):
-{self._get_missing_fields(state.qualification_data)}
+Fields still needed (only ask about missing ones, and only when natural):
+{self._get_missing_fields(known_data)}
 
 INSTRUCTIONS:
-1. Respond naturally to the user's message
-2. Extract any qualification data from their message
-3. Ask about ONE missing field naturally (don't interrogate)
-4. If you have enough data (at least business_type + pain_point + one of budget/timeline), you can suggest booking a call
-5. Be empathetic and acknowledge what they share
-6. "suggested_replies" MUST match the question you just asked in "response" — 3-5 short
-   options a visitor could tap instead of typing. For a closed question (budget,
-   timeline, yes/no) give the actual answer choices. For an open question (pain point,
-   goals) give a few short example answers that illustrate the kind of reply you're
-   after. Never reuse suggestions from a different question than the one you just asked.
-7. Never give a quotation, price, or numeric range for their project — asking about
-   their budget band is fine (that's for the team, not a quote from you), but if they
-   ask what it will cost, say pricing depends on scope and comes from the team on a
-   discovery call, and end that sentence with a single *.
+1. Answer the visitor's actual question or respond to what they just said FIRST. If they corrected you or expressed frustration, acknowledge it politely and move forward without being defensive.
+2. Extract any qualification data from their message.
+3. Ask about at most ONE missing field, and only when it fits naturally in the flow. Never re-ask anything already in Current collected data.
+4. If you have enough data (at least business_type + pain_point + one of budget/timeline), you can suggest booking a call.
+5. Be concise and adaptive: 1-2 sentences for simple replies, more only when detail is genuinely needed.
+6. "suggested_replies" MUST match the question you just asked in "response" — 3-5 short options a visitor could tap instead of typing. For a closed question (budget, timeline, yes/no) give the actual answer choices. For an open question (pain point, goals) give a few short example answers. Never reuse suggestions from a different question than the one you just asked.
+7. Never give a quotation, price, or numeric range for their project — asking about their budget band is fine (that's for the team, not a quote from you), but if they ask what it will cost, say pricing depends on scope and comes from the team on a discovery call in plain prose (no asterisks or footnotes).
 
 Respond as a JSON object:
 {{
@@ -143,12 +142,12 @@ Respond as a JSON object:
             # Both models failed to return usable JSON; keep the conversation moving
             # rather than echoing raw model output at the visitor.
             return {
-                "response": self._next_question(state.qualification_data),
+                "response": self._next_question(known_data),
                 "extracted_data": {},
                 "qualification_score": state.qualification_score,
                 "is_qualified": state.is_qualified,
                 "should_offer_booking": False,
-                "suggestions": suggestions_for_field(self.next_missing_field(state.qualification_data)),
+                "suggestions": suggestions_for_field(self.next_missing_field(known_data)),
                 "model_used": result["model_used"],
                 "cost": result["cost"],
             }

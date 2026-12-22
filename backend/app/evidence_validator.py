@@ -50,25 +50,62 @@ JSON schema:
 """
 
 
-RELEVANCE_SYSTEM_PROMPT = """You are a relevance checker for a production RAG system.
 
-Your job is NOT to answer the question and NOT to validate evidence. You compare
-the DRAFT ANSWER against the USER QUESTION only. Ask yourself:
+RELEVANCE_SYSTEM_PROMPT = """You are a strict question-completeness and relevance checker for a production RAG system.
 
-  Does the draft answer actually respond to the specific question the user asked?
+Your job is NOT to answer the question and NOT to validate evidence.
+Compare the USER QUESTION against the DRAFT ANSWER.
+
+Determine whether the draft answers what the user actually asked, rather than merely mentioning a related topic.
 
 Rules:
-1. If the user asked "what kind of software do you make" and the draft talks about
-   what services the company offers in general, that is GENERIC.
-2. If the user asked a yes/no question and the draft does not say yes or no, that
-   is GENERIC.
-3. If the user asked about weaknesses or competitors and the draft talks about
-   what the company focuses on without acknowledging the question, that is
-   OFF_TOPIC.
-4. If the user asked a multi-part question and the draft answers only one part,
-   that is PARTIAL.
-5. If the draft answers the specific question in its first sentence, that is
-   SPECIFIC.
+
+1. IDENTIFY THE REQUESTED FACT:
+   Determine the specific fact, confirmation, explanation, comparison,
+   location, duration, capability, or commitment the user is asking for.
+
+2. DIRECT ANSWER REQUIRED:
+   The draft must explicitly provide the requested information.
+   Mentioning a related subject, service, region, or capability is not
+   sufficient if the requested fact remains unanswered.
+
+3. RELATED FACT IS NOT THE ANSWER:
+   If the user asks where the company is headquartered and the draft
+   only says it serves clients across the US and Europe, mark GENERIC.
+   If the user asks about actual past experience and the draft only
+   describes its current focus or target industries, mark GENERIC.
+   If the user asks whether a certification exists and the draft only
+   describes security practices, mark GENERIC.
+
+4. YES/NO QUESTIONS:
+   A direct yes/no question must receive an explicit answer when the
+   available draft addresses it. If the draft evades the confirmation
+   and substitutes related information, mark GENERIC.
+
+5. MULTI-PART QUESTIONS:
+   Identify every independently answerable part of the question.
+   If the draft answers only some parts, mark PARTIAL.
+   Do not consider a compound question fully answered just because
+   the first part was answered.
+
+6. UNKNOWN INFORMATION:
+   If the draft explicitly acknowledges that the requested information
+   is unavailable or not established, that may be SPECIFIC if it
+   directly addresses the user's question.
+   Do not penalize an honest statement of uncertainty.
+   Do penalize replacing unknown information with a related assumption.
+
+7. OFF-TOPIC:
+   Mark OFF_TOPIC when the draft substantially changes the subject
+   or ignores the user's actual request.
+
+8. SPECIFIC:
+   Mark SPECIFIC only when the draft directly answers the user's
+   requested fact or clearly explains that the fact is unknown,
+   and covers all independently answerable parts.
+
+9. Do not judge an answer as SPECIFIC merely because its first
+   sentence sounds relevant or mentions keywords from the question.
 
 Return JSON only.
 
@@ -79,6 +116,7 @@ JSON schema:
   "reason": "<one short sentence>"
 }
 """
+
 
 
 MERGED_VALIDATION_PROMPT = """You are a combined validator for a production RAG system.
@@ -93,12 +131,27 @@ Rules for grounding:
 - If the draft makes a material claim not in the evidence, mark partial or unsupported.
 - High similarity scores are not proof of support.
 
+
 Rules for relevance:
-- If the user asked "what kind of software" and the draft talks about services in general, mark generic.
-- If the user asked a yes/no question and the draft does not say yes or no, mark generic.
-- If the user asked about weaknesses or competitors and the draft pivots without acknowledging, mark off_topic.
-- If the user asked multi-part and the draft answers one part, mark partial.
-- If the draft answers the specific question in its first sentence, mark specific.
+- Identify the exact fact or confirmation the user is requesting.
+- The draft must directly provide that requested information.
+- Mentioning related information is not equivalent to answering
+  the question. For example, client regions do not establish
+  company headquarters, and industry focus does not establish
+  actual past client experience.
+- A yes/no question must be explicitly answered when possible.
+- For multi-part questions, assess every independently answerable
+  part. If one or more parts are unanswered, mark partial.
+- An explicit statement that information is unknown can be specific
+  if it directly addresses the requested fact.
+- Do not mark specific merely because the first sentence sounds
+  relevant or shares keywords with the question.
+- Mark specific only when the requested fact is answered directly
+  and all answerable parts are covered.
+- Mark generic when related information is given instead of the
+  requested fact.
+- Mark off_topic when the draft substantially changes the subject.
+
 
 Return JSON only.
 
@@ -240,9 +293,10 @@ class EvidenceValidator:
         except Exception:
             logger.exception("Relevance validation failed")
             return {
-                "relevance": "specific",
+                "relevance": "unchecked",
+                "checked": False,
                 "confidence": 0.0,
-                "reason": "Relevance check failed; assuming specific.",
+                "reason": "Relevance check failed.",
                 "model_used": "none",
                 "cost": 0.0,
             }
@@ -250,7 +304,8 @@ class EvidenceValidator:
         data = result.get("data")
         if not isinstance(data, dict):
             return {
-                "relevance": "specific",
+                "relevance": "unchecked",
+                "checked": False,
                 "confidence": 0.0,
                 "reason": "Relevance validator returned no structured result.",
                 "model_used": "none",
@@ -259,7 +314,14 @@ class EvidenceValidator:
 
         rel = str(data.get("relevance", "")).strip().lower()
         if rel not in {"specific", "generic", "partial", "off_topic"}:
-            rel = "specific"
+            return {
+                "relevance": "unchecked",
+                "checked": False,
+                "confidence": 0.0,
+                "reason": f"Relevance validator returned invalid value: {rel!r}.",
+                "model_used": result.get("model_used", "unknown"),
+                "cost": float(result.get("cost", 0.0) or 0.0),
+            }
 
         try:
             confidence = float(data.get("confidence", 0.0))
@@ -269,6 +331,7 @@ class EvidenceValidator:
 
         return {
             "relevance": rel,
+            "checked": True,
             "confidence": confidence,
             "reason": str(data.get("reason") or "").strip(),
             "model_used": result.get("model_used", "unknown"),

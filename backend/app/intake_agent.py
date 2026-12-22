@@ -128,6 +128,36 @@ def looks_like_project_request(message: str) -> bool:
     return any(phrase in lowered for phrase in INTAKE_TRIGGER_PHRASES)
 
 
+def _looks_like_direct_question(message: str) -> bool:
+    text = " ".join((message or "").lower().split())
+    if not text:
+        return False
+    if text.endswith("?"):
+        return True
+    starters = (
+        "what ", "why ", "how ", "when ", "where ", "who ", "which ",
+        "do you ", "does ", "can you ", "could you ", "are you ", "is there ",
+        "will you ", "would you ",
+    )
+    return text.startswith(starters)
+
+
+def _looks_like_correction_or_frustration(message: str) -> bool:
+    text = " ".join((message or "").lower().split())
+    if not text:
+        return False
+    markers = (
+        "already told you", "already said", "already answered", "already gave",
+        "you already asked", "stop asking", "you keep asking", "repeating yourself",
+        "not what i asked", "that's not what i asked", "thats not what i asked",
+        "you didn't answer", "you didnt answer", "answer my question",
+        "no, i meant", "no i meant", "actually i meant", "i meant ",
+        "listen to me", "pay attention", "this isn't helpful", "this isnt helpful",
+        "frustrated", "annoying", "not listening",
+    )
+    return any(m in text for m in markers)
+
+
 def _is_bare_email(message: str) -> bool:
     """A message that is only an email address carries no project signal.
 
@@ -169,6 +199,13 @@ class IntakeAgent:
         user_message: str = "",
     ) -> Optional[str]:
         """Return the deterministic next high-value discovery target."""
+        # Sync any already-captured fields from qualification_data into intake_data
+        # so previously supplied details (name, company, business_type, budget, timeline)
+        # are never lost or re-asked.
+        for k, v in (getattr(state, "qualification_data", None) or {}).items():
+            if v not in (None, "", "null", "None") and not state.intake_data.get(k):
+                state.intake_data[k] = v
+
         problem_state = self._problem_state(state, user_message)
         return self.problem_state_engine.next_question(problem_state)
 
@@ -227,6 +264,13 @@ class IntakeAgent:
         It also injects the visitor's identity (name, company, business type)
         when known, and reminds the model never to re-ask for those.
         """
+        # Sync any already-captured fields from qualification_data into intake_data
+        # so previously supplied details (name, company, business_type, budget, timeline)
+        # are never lost or re-asked.
+        for k, v in (getattr(state, "qualification_data", None) or {}).items():
+            if v not in (None, "", "null", "None") and not state.intake_data.get(k):
+                state.intake_data[k] = v
+
         problem_state = self._problem_state(state, user_message)
         target = self.problem_state_engine.next_question(problem_state)
 
@@ -354,6 +398,13 @@ class IntakeAgent:
                 "cost": 0.0,
             }
 
+        # Sync any already-captured fields from qualification_data into intake_data
+        # so previously supplied details (name, company, business_type, budget, timeline)
+        # are never lost or re-asked.
+        for k, v in (getattr(state, "qualification_data", None) or {}).items():
+            if v not in (None, "", "null", "None") and not state.intake_data.get(k):
+                state.intake_data[k] = v
+
         problem_state = self._problem_state(state, user_message)
 
         context = await rag_engine.retrieve_context(user_message, top_k=4)
@@ -447,11 +498,19 @@ class IntakeAgent:
 
         # AI-first response ownership.
         # The LLM's reply stands unless it genuinely missed the target. Only
-        # then does the deterministic fallback replace it.
+        # then does the deterministic fallback replace it — and never overwrite
+        # when the visitor asked a direct question or corrected/expressed frustration.
         next_target = self.problem_state_engine.next_question(updated_problem_state)
-        model_response = data.get("response") or ""
+        model_response = (data.get("response") or "").strip()
         response = model_response
-        if next_target and not self._response_addresses_target(model_response, next_target):
+        allow_freeform = (
+            _looks_like_direct_question(user_message)
+            or _looks_like_correction_or_frustration(user_message)
+        )
+        if (
+            next_target
+            and (not model_response or (not allow_freeform and not self._response_addresses_target(model_response, next_target)))
+        ):
             response = self._fallback_question(
                 state.intake_data, target=next_target, problem_state=updated_problem_state
             )

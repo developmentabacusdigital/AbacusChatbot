@@ -110,7 +110,7 @@ class ContentGuardrails:
     # system prompts' own "never give pricing" rule, not a replacement for it: an LLM
     # can still slip past its instructions, so this catches whatever gets through.
     _DOLLAR_AMOUNT = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?[kK])?\b(?!\*)")
-    _PRICE_TOPIC = re.compile(r"\b(?:quote|quotation|pricing|price|prices|cost|costs)\b", re.IGNORECASE)
+    _PRICE_TOPIC = re.compile(r"\b(?:quote|quotation|pricing|price|prices)\b", re.IGNORECASE)
     _DISCLAIMER = (
         "\n\n*Pricing depends on your specific requirements — the team will give you an "
         "exact number after a discovery call."
@@ -141,10 +141,25 @@ class ContentGuardrails:
 
     @staticmethod
     def check_commitment_language(response: str) -> str:
-        """Add disclaimers if the response contains commitment language."""
-        commitment_words = ["guarantee", "promise", "commit", "assured"]
-        if any(word in response.lower() for word in commitment_words):
-            response += "\n\n*Please note: Specific commitments and guarantees are discussed during our formal engagement process.*"
+        """Add a disclaimer only for an affirmative commitment claim.
+
+        Honest statements such as "we don't guarantee delivery dates" must not
+        trigger a generic disclaimer tail.
+        """
+        lowered = (response or "").lower()
+        claim = re.search(
+            r"\b(?:we|i)\s+(?:can\s+|will\s+)?(?:guarantee|promise|commit|assure)\b"
+            r"|\b(?:guaranteed|promised)\b",
+            lowered,
+        )
+        if not claim:
+            return response
+        sentence = lowered[:claim.start()].rsplit(".", 1)[-1] + lowered[claim.start():].split(".", 1)[0]
+        if any(marker in sentence for marker in (
+            "not", "n't", "never", "no confirmed", "without", "unknown",
+        )):
+            return response
+        response += "\n\n*Please note: Specific commitments and guarantees are discussed during our formal engagement process.*"
         return response
 
 

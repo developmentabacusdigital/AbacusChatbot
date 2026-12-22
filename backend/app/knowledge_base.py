@@ -11,6 +11,12 @@ from typing import List, Dict, Any, Optional
 from pathlib import Path
 
 from .config import settings
+from .company_profile import (
+    COMPANY_CLIENT_MARKETS,
+    COMPANY_HEADQUARTERS,
+    COMPANY_POSITIONING,
+    OFFICIAL_SERVICE_NAMES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,15 +26,13 @@ logger = logging.getLogger(__name__)
 
 ABACUS_KNOWLEDGE_BASE = {
     "company_overview": {
-        "positioning": "Digital Growth & Technology Management Partner / Digital Transformation Partner for SMBs",
-        "tagline": "AI-first digital solutions designed to help businesses scale smarter.",
-        "elevator_pitch": "We design high-performance websites, automation systems, and marketing funnels that turn visitors into customers. We're an AI-powered web design, automation, and marketing partner for small and mid-sized businesses in the US and Europe.",
-        "target_audience": "Small and mid-sized businesses (SMBs) in the US; currently prioritizing US SMBs with manufacturing companies as the primary focus, alongside tech, construction, logistics and others.",
-        "core_capabilities": [
-            "Web Solutions", "AI & Automation", "Lead Generation", "Brand Identity",
-            "Cybersecurity", "Performance Marketing", "Digital Business Transformation",
-            "Software Solutions", "Engineering Solutions"
-        ],
+        "positioning": COMPANY_POSITIONING,
+        "headquarters": COMPANY_HEADQUARTERS,
+        "client_markets": COMPANY_CLIENT_MARKETS,
+        "tagline": "A Digital Growth & Technology Management Partner for SMBs.",
+        "elevator_pitch": "We work hand in hand with small and mid-sized businesses across the US and Europe as a long-term Digital Growth & Technology Management Partner, combining digital growth, technology, AI, automation, and business transformation capabilities toward shared goals.",
+        "target_audience": "Small and mid-sized businesses (SMBs) in " + COMPANY_CLIENT_MARKETS + ".",
+        "core_capabilities": list(OFFICIAL_SERVICE_NAMES),
         "stats": {
             "clients": "50+",
             "projects": "200+",
@@ -257,7 +261,7 @@ ABACUS_KNOWLEDGE_BASE = {
     "website_info": {
         "url": "https://www.abacusdigital.net/",
         "title": "Digital Transformation Partner for SMBs | Abacus Digital",
-        "description": "AI-powered web design, automation, and marketing for small and mid-sized businesses in the US and Europe. 50+ clients. Affordable. Reliable. Results-driven.",
+        "description": "Digital Growth & Technology Management Partner for SMBs in the US and Europe, working hand in hand with clients toward long-term goals.",
         "contact_page": "https://www.abacusdigital.net/contact",
         "services_page": "https://www.abacusdigital.net/all-services",
         "blog_page": "https://www.abacusdigital.net/blog",
@@ -282,6 +286,8 @@ def get_knowledge_chunks() -> List[Dict[str, Any]]:
         "text": (
             "Abacus Digital - Company Overview\n"
             f"Positioning: {overview['positioning']}\n"
+            f"Headquarters: {overview['headquarters']}\n"
+            f"Client Markets: {overview['client_markets']}\n"
             f"Tagline: {overview['tagline']}\n"
             f"{overview['elevator_pitch']}\n"
             f"Target Audience: {overview['target_audience']}\n"

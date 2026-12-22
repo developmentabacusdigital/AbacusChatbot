@@ -20,8 +20,17 @@ from .config import settings
 
 logger = logging.getLogger(__name__)
 
-# Only these path prefixes are indexed into the public KB
-INDEXABLE_PREFIXES = ("/all-services", "/blog", "/services", "/about", "/contact")
+# Only these public path prefixes are indexed into the public KB. Proof pages
+# (case studies, testimonials, portfolio/work, resources) are included too.
+INDEXABLE_PREFIXES = (
+    "/all-services", "/blog", "/services", "/about", "/contact", "/contact-us",
+    "/resources", "/work", "/portfolio", "/projects", "/case-stud",
+    "/case_stud", "/casestud", "/testimonial", "/success-stor",
+)
+
+# Listing pages add navigation fragments and duplicate post links. Individual
+# articles and case studies carry the actual proof, so keep these indices out.
+_INDEX_LISTING_PATHS = frozenset({"/blog", "/resources"})
 
 # Never index these
 EXCLUDED_PATTERNS = (
@@ -109,8 +118,11 @@ class SiteCrawler:
         if parsed.netloc and parsed.netloc != self.domain:
             return False
         path = parsed.path or "/"
+        normalized_path = path.rstrip("/").lower() or "/"
         lowered = url.lower()
         if any(bad in lowered for bad in EXCLUDED_PATTERNS):
+            return False
+        if normalized_path in _INDEX_LISTING_PATHS:
             return False
         return any(path.startswith(prefix) for prefix in INDEXABLE_PREFIXES)
 

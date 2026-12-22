@@ -1,19 +1,23 @@
 {
   "company_overview": {
-    "positioning": "Digital Growth & Technology Management Partner / Digital Transformation Partner for SMBs",
-    "tagline": "AI-first digital solutions designed to help businesses scale smarter.",
-    "elevator_pitch": "We design high-performance websites, automation systems, and marketing funnels that turn visitors into customers. We're an AI-powered web design, automation, and marketing partner for small and mid-sized businesses in the US and Europe.",
-    "target_audience": "Small and mid-sized businesses (SMBs) in the US; currently prioritizing US SMBs with manufacturing companies as the primary focus, alongside tech, construction, logistics and others.",
+    "positioning": "Digital Growth & Technology Management Partner for SMBs",
+    "headquarters": "Kolkata, India",
+    "client_markets": "the US and Europe",
+    "tagline": "A Digital Growth & Technology Management Partner for SMBs.",
+    "elevator_pitch": "We work hand in hand with small and mid-sized businesses across the US and Europe as a long-term Digital Growth & Technology Management Partner, combining digital growth, technology, AI, automation, and business transformation capabilities toward shared goals.",
+    "target_audience": "Small and mid-sized businesses (SMBs) in the US and Europe.",
     "core_capabilities": [
       "Web Solutions",
+      "Web Design & Development",
       "AI & Automation",
       "Lead Generation",
+      "Performance Marketing",
       "Brand Identity",
       "Cybersecurity",
-      "Performance Marketing",
       "Digital Business Transformation",
       "Software Solutions",
-      "Engineering Solutions"
+      "Engineering Services",
+      "Social Media Marketing & Management"
     ],
     "stats": {
       "clients": "50+",
@@ -315,7 +319,7 @@
   "website_info": {
     "url": "https://www.abacusdigital.net/",
     "title": "Digital Transformation Partner for SMBs | Abacus Digital",
-    "description": "AI-powered web design, automation, and marketing for small and mid-sized businesses in the US and Europe. 50+ clients. Affordable. Reliable. Results-driven.",
+    "description": "Digital Growth & Technology Management Partner for SMBs in the US and Europe, working hand in hand with clients toward long-term goals.",
     "contact_page": "https://www.abacusdigital.net/contact",
     "services_page": "https://www.abacusdigital.net/all-services",
     "blog_page": "https://www.abacusdigital.net/blog",

@@ -79,6 +79,14 @@ DETERMINISTIC ANSWER CONTRACT:
   questions are answered from fixed templates before any routing. They are table
   driven (_deterministic_rules) and all go through _reply_deterministic().
 
+COMPANY-FACT / PROOF CONTRACT:
+- Service-list questions get the complete official lineup, location questions get
+  the verified Kolkata, India answer, and work / portfolio / testimonial / blog
+  requests are answered by rag_engine from real retrieved site pages (title + URL
+  from chunk metadata). Those replies (model_used "service_lineup" / "work_proof")
+  are deterministic: they skip the shape, compound-question, and repetition guards
+  and carry no generic booking or lead-capture chips.
+
 META-INSTRUCTION CONTRACT:
 - A message that tries to get the bot to describe its own configuration, persona,
   system prompt, session ids, or role is declined with a short, human reply. Hard
@@ -98,16 +106,17 @@ ANTI-REPETITION CONTRACT:
 
 FORBIDDEN-OPENER CONTRACT:
 - The models produce filler openers ("That's great!", "Thanks for sharing!",
-  "We'd love to ...") regardless of prompt rules. The fix is a deterministic
-  post-processing guard, _strip_forbidden_openers(), applied to every
+  "We'd love to ...", "However, ...") regardless of prompt rules. The fix is a
+  deterministic post-processing guard, _strip_forbidden_openers(), applied to every
   visitor-visible LLM reply. Order matters: strip on plain text, then enforce first
   person, then strip KB leaks, then dedupe, then linkify, then the guardrails.
 
 KB-LEAK CONTRACT:
 - The models narrate their own knowledge limits ("The provided evidence does not
-  contain...") when retrieved context doesn't cover the question. _strip_kb_leak()
-  is the deterministic backstop: it strips whole sentences containing the forbidden
-  phrases, on every path. If everything is stripped, a short handoff replaces it.
+  contain...", "The evidence shows...") when retrieved context doesn't cover the
+  question. _strip_kb_leak() is the deterministic backstop: it strips whole
+  sentences containing the forbidden phrases, on every path, preserving line
+  breaks. If everything is stripped, a short handoff replaces it.
 
 SESSION PERSISTENCE CONTRACT:
 - The sessions row must exist before any handler runs on the first turn, or the
@@ -131,6 +140,33 @@ from .models import (
     ConversationState, Intent, SessionStatus, SurfaceType,
     ChatRequest, ChatResponse, MessageRecord, LeadRecord, SessionRecord,
     LEAD_WRITABLE_FIELDS, has_text,
+)
+from .company_profile import (
+    company_identity_answer,
+    company_differentiation_answer,
+    is_company_differentiation_question,
+    compound_identity_location_answer,
+    is_results_guarantee_question,
+    results_guarantee_answer,
+    policy_answer,
+    strip_past_work_claims,
+    MANUFACTURING_KNOWLEDGE,
+    mentions_manufacturing,
+    manufacturing_answer,
+    manufacturing_sales_answer,
+    is_location_question,
+    is_markets_question,
+    is_work_proof_question,
+    OFFICIAL_SERVICE_NAMES,
+    company_markets_answer,
+    company_services_answer,
+    is_company_identity_question,
+    is_company_information_question,
+    is_location_question as is_company_location_question,
+    is_markets_question,
+    is_service_list_question,
+    is_work_proof_question,
+    normalize_company_text,
 )
 from .config import (
     CONSENT_NOTICE, SYSTEM_PROMPT_BASE, TRANSCRIPT_SUMMARY_PROMPT,
@@ -200,7 +236,7 @@ _REPETITION_JACCARD_THRESHOLD = 0.7
 _DETERMINISTIC_MODELS = frozenset({
     "template", "", "static_company_knowledge", "meta_decline",
     "positioning_answer", "name_recall", "email_saved_ack",
-    "email_refusal_ack", "email_ask",
+    "email_refusal_ack", "email_ask", "work_proof", "service_lineup",
 })
 
 _CTA_SUGGESTIONS: Tuple[str, ...] = ("Book a call", "See our services", "Tell me about AI")
@@ -437,6 +473,13 @@ _COMPANY_SERVICES_PHRASES: Tuple[str, ...] = (
     "what services does abacus provide",
     "what services does your company offer",
     "tell me about your services",
+    # --- added ---
+    "what are all your services",
+    "what are your services",
+    "which services do you offer",
+    "list your services",
+    "full list of services",
+    "complete list of services",
 )
 _COMPANY_TEAM_PHRASES: Tuple[str, ...] = (
     "tell me about abacus team",
@@ -508,11 +551,11 @@ _HARD_QUESTIONS_MARKERS: Tuple[str, ...] = (
 )
 
 _HARD_QUESTIONS_ANSWER = (
-    "We look beyond off-the-shelf solutions to understand the challenges behind "
-    "every business. By combining technical expertise, strategic thinking, and "
-    "capabilities across AI & Automation, Engineering Services, and Cybersecurity, "
-    "we create practical, tailored solutions that align technology with real "
-    "business needs."
+    "We combine strategy, engineering, and technology under one partner. We "
+    "were founded in 2001, have a team of 10 to 50 people with engineering "
+    "roots, and cover web, AI & Automation, lead generation, Cybersecurity, "
+    "and Engineering Services for SMBs in the US and Europe. We work alongside "
+    "your team on shared goals instead of delivering a one-off asset."
 )
 _IS_MARKETING_COMPANY_ANSWER = (
     "No — we're a Digital Growth & Technology Management Partner, not a "
@@ -531,22 +574,8 @@ _COMPANY_TEAM_ANSWER = (
     + LINK["contact"]
     + ". If you leave your email here, someone will follow up with specifics."
 )
-_COMPANY_IDENTITY_ANSWER = (
-    "We're Abacus Digital — a Digital Growth and Technology Management "
-    "Partner for small and mid-sized businesses. We combine high-performance "
-    "Web Design & Development, AI & Automation, Lead Generation & Performance "
-    "Marketing, Engineering Services, Cybersecurity, and related digital "
-    "capabilities to help businesses build, improve, and scale their "
-    "digital presence."
-)
-_COMPANY_SERVICES_ANSWER = (
-    "We work across seven areas — Web Design & Development, AI & Automation, "
-    "Engineering Services, Cybersecurity, Lead Generation & Performance "
-    "Marketing, Social Media Marketing & Management, and Brand Identity. "
-    "Most of our partnerships start in one area and grow into two or three, "
-    "because the work compounds when it sits under one partner. What are you "
-    "working on?"
-)
+_COMPANY_IDENTITY_ANSWER = company_identity_answer()
+_COMPANY_SERVICES_ANSWER = company_services_answer()
 _COMPANY_KNOWLEDGE_SUGGESTIONS: List[str] = [
     "Tell me about your services",
     "How can you help my business?",
@@ -625,6 +654,76 @@ _EMAIL_WORD_RE = re.compile(r"\be-?mail\b", re.IGNORECASE)
 # Markdown bold ("**$50**") uses doubled asterisks and is left alone.
 _FIGURE_ASTERISK_RE = re.compile(r"([$€£]\s?\d[\d,.]*\s?[kKmM]?)\*(?!\*)")
 
+# A leading connective ("However, ...") makes a reply read like a continuation of
+# a document instead of an answer. Stripped from the start of every reply.
+_LEADING_CONNECTIVE_RE = re.compile(
+    r"^(?:however|additionally|furthermore|moreover|in addition|that said|"
+    r"that being said|also)\b[,:]?\s+",
+    re.IGNORECASE,
+)
+
+# Extra location phrasings, merged with config's _LOCATION_MARKERS.
+_EXTRA_LOCATION_MARKERS: Tuple[str, ...] = (
+    "headquarter",
+    "head office",
+    "where are you based",
+    "where are you located",
+    "where are u based",
+    "where r u based",
+    "where is abacus",
+    "where is your office",
+    "where's your office",
+    "wheres your office",
+    "where is your company",
+    "which city are you",
+    "where do you operate from",
+    # --- added: match rag_engine additions so the two layers agree ---
+    "where is the company based",
+    "where is the company located",
+    "where's the company based",
+    "wheres the company based",
+    "where is abacus based",
+    "where is abacus located",
+    "where is abacus digital based",
+    "where is abacus digital located",
+    "where are you from",
+    "where are you headquartered",
+    "where is abacus headquartered",
+    "where is your team based",
+    "where is your team located",
+    "where are your offices",
+    "where are your teams",
+    "what city are you",
+    "what city is abacus",
+    "what city is the company",
+    "what city are you based",
+    "are you based in india",
+    "are you based in kolkata",
+    "are you an indian company",
+    "are you an india based company",
+    "are you a us company",
+    "are you based in the us",
+)
+
+# Requests to see our work, proof, testimonials, or blog posts. rag_engine answers
+# these from real retrieved site pages; the orchestrator only has to keep them out
+# of the intake questionnaire.
+_WORK_REQUEST_MARKERS: Tuple[str, ...] = (
+    "your work",
+    "your works",
+    "portfolio",
+    "case stud",
+    "past project",
+    "previous project",
+    "previous work",
+    "show me your",
+    "examples of your",
+    "testimonial",
+    "blog",
+    "client reviews",
+    "success stor",
+)
+
 # Self-intro probes: friendly "tell me about yourself" requests that deserve a
 # warm LLM answer, not the meta-decline and not the canned greeting.
 _SELF_INTRO_PROBES: Tuple[str, ...] = (
@@ -689,15 +788,16 @@ _KB_LEAK_PATTERNS: Tuple[str, ...] = (
     "i found the following",
     "i was able to find",
     "i was unable to find",
-    "i don't have information about",
-    "i do not have information about",
-    "i don't have specific information",
-    "i do not have specific information",
-    "no information about",
-    "no information on",
-    "there is no information",
     "the knowledge base contains",
     "the knowledge base includes",
+    # "The evidence shows..." style narration
+    "evidence shows",
+    "evidence suggests",
+    "evidence indicates",
+    "the evidence says",
+    "the context shows",
+    "the context says",
+    "based on the information",
     # Negative-fact narration
     "does not mention",
     "do not mention",
@@ -723,15 +823,8 @@ _KB_LEAK_PATTERNS: Tuple[str, ...] = (
     # AI self-narration: never show this to a visitor
     "as an ai",
     "as a language model",
-    "as an ai assistant",
     "as an ai model",
-    "i'm an ai",
-    "i am an ai",
-    "i'm an ai assistant",
-    "i am an ai assistant",
-    "ai assistant",
     "virtual assistant",
-    "language model",
 )
 
 # Meta / prompt-injection / persona-probe markers.
@@ -919,6 +1012,65 @@ _GREETING_ONLY = frozenset({
 })
 
 
+# The visitor has told us they own or run a business.
+_OWN_BUSINESS_RE = re.compile(
+    r"\b(?:i am|i'm|we are|we're) (?:a |an )?(?:[\w-]+ )?manufactur\w+|"
+    r"\b(?:i|we) (?:own|run|manage|have) (?:a |an )?(?:[\w-]+ ){0,3}?"
+    r"(?:firm|business|company|shop|store|agency|clinic|restaurant|practice|startup)\b"
+    r"|\b(?:my|our) (?:[\w-]+ )?(?:firm|business|company|shop|store|clinic|restaurant|startup)\b",
+    re.IGNORECASE,
+)
+_QUESTION_OPENER_RE = re.compile(
+    r"^\s*(?:(?:so|then|ok|okay|and|but)\s+)?"
+    r"(?:how|why|what|can|could|should|is|are|do|does|will|would)\b",
+    re.IGNORECASE,
+)
+# A name counts only when it ends the clause, so "i am looking for..." does not.
+_NAME_IN_HISTORY_RE = re.compile(
+    r"^\s*(?:(?:hi|hey|hello)[,!\s]+)?(?:i am|i'm|i m|im|my name is|my name's|myself)\s+"
+    r"([a-z]{2,20})(?=\s*(?:$|[.,!]|and\b))",
+    re.IGNORECASE,
+)
+_NOT_NAMES = frozenset({
+    "fine", "good", "ok", "okay", "great", "well", "back", "done", "confused",
+    "new", "busy", "lost", "tired", "founder", "owner", "ceo",
+})
+_NAME_RECALL_RE = re.compile(
+    r"\b(?:what'?s|what\s*is|wats|tell me)\s*my\s*name\b", re.IGNORECASE
+)
+# Turns that belong to booking, handoff, privacy, farewell or policy handling.
+_NOT_ADVICE_RE = re.compile(
+    r"\b(?:book|booking|schedule|human|real person|speak (?:to|with)|talk to|call me|"
+    r"delete|bye|goodbye|thanks|thank you|price|pricing|cost|charge|quote|guarantee[ds]?|"
+    r"nda|sla|certifi\w*|24/7)\b",
+    re.IGNORECASE,
+)
+_ADVICE_HISTORY_TURNS = 20
+_ADVICE_INSTRUCTION = (
+    "You are mid-conversation with a visitor about their business. Act as a "
+    "practical digital growth consultant.\n"
+    "- Never introduce or name yourself again, and do not greet.\n"
+    "- Use what they already said (name, business, goal, current channels, budget, "
+    "constraints). Never ask for something they already told you.\n"
+    "- Answer the latest question first with specific, practical steps for their "
+    "kind of business, and briefly say why. Do not repeat earlier advice; build on it.\n"
+    "- Ask at most one question, only if the answer would change your advice.\n"
+    "- On trust or confidentiality: there is no verified security measure, NDA "
+    "or policy to cite, so claim none. Tell them not to share sensitive details "
+    "in chat and to agree confidentiality terms in writing first.\n"
+    "- On clients: name none. On local versus remote: say honestly that we are "
+    "based in Kolkata and work remotely.\n"
+    "- Never guarantee results. Never invent clients, figures, prices, timelines "
+    "or company facts.\n"
+    "- Mention an Abacus service only after the advice and only if it fits, saying "
+    "what it would do for them. Offer a booking link only if they ask how to start.\n"
+    "- If the message is unrelated to their business, answer briefly (you have no "
+    "live data such as weather) and do not pitch.\n"
+    "- Voice: confident and specific. Open with the answer ('Yes, ...' when true), "
+    "add up to three short bullets, end with one useful question. Under 150 words."
+)
+
+
 class ChatOrchestrator:
     """Orchestrates the full conversation flow."""
 
@@ -1012,6 +1164,8 @@ class ChatOrchestrator:
         stripped = stripped.lstrip("–—-:,;. ")
         if not stripped:
             return original
+        # "However, we ..." -> "We ...": a reply never opens with a connective.
+        stripped = _LEADING_CONNECTIVE_RE.sub("", stripped, count=1) or stripped
         if stripped[0].islower():
             stripped = stripped[0].upper() + stripped[1:]
         return stripped
@@ -1224,25 +1378,31 @@ class ChatOrchestrator:
 
         Strips at the sentence level, not the phrase level, so the whole
         "The provided evidence does not state X" sentence goes rather than
-        leaving a broken fragment. If stripping removes everything, falls
-        back to a short handoff reply.
+        leaving a broken fragment. Line breaks are preserved so lists and
+        paragraphs survive. If stripping removes everything, falls back to a
+        short handoff reply.
         """
         if not text:
             return text
 
-        sentences = re.split(r"(?<=[.!?])\s+", text.strip())
-        kept: List[str] = []
-        for sentence in sentences:
-            lowered = sentence.lower()
-            if any(pattern in lowered for pattern in _KB_LEAK_PATTERNS):
+        out_lines: List[str] = []
+        for line in text.strip().split("\n"):
+            if not line.strip():
+                out_lines.append("")
                 continue
-            kept.append(sentence)
+            sentences = re.split(r"(?<=[.!?])\s+", line.strip())
+            kept = [
+                s for s in sentences
+                if not any(pattern in s.lower() for pattern in _KB_LEAK_PATTERNS)
+            ]
+            if kept:
+                out_lines.append(" ".join(kept))
 
-        result = " ".join(kept).strip()
+        result = "\n".join(out_lines).strip()
         if not result:
             result = (
-                "That's one for the team to answer properly — happy to get "
-                "you in front of someone who can help."
+                "I don't have confirmed details on that. You can check with "
+                "our team through " + LINK["contact"] + "."
             )
         return result
 
@@ -1336,6 +1496,68 @@ class ChatOrchestrator:
         return inter / union if union else 0.0
 
     @staticmethod
+    def _visitor_requested_repeat(message: str) -> bool:
+        """True when the visitor explicitly asks Abby to repeat or restate something."""
+        text = " ".join((message or "").lower().split())
+        if not text:
+            return False
+        markers = (
+            "repeat that", "say that again", "can you repeat", "could you repeat",
+            "what did you say", "tell me again", "remind me what", "missed that",
+            "say again", "one more time",
+        )
+        return any(m in text for m in markers)
+
+    @staticmethod
+    def _looks_like_correction_or_frustration(message: str) -> bool:
+        """True when the visitor is correcting Abby or expressing frustration."""
+        text = " ".join((message or "").lower().split())
+        if not text:
+            return False
+        markers = (
+            "already told you", "already said", "already answered", "already gave",
+            "you already asked", "stop asking", "you keep asking", "repeating yourself",
+            "not what i asked", "that's not what i asked", "thats not what i asked",
+            "you didn't answer", "you didnt answer", "answer my question",
+            "no, i meant", "no i meant", "actually i meant", "i meant ",
+            "listen to me", "pay attention", "this isn't helpful", "this isnt helpful",
+            "frustrated", "annoying", "not listening",
+        )
+        return any(m in text for m in markers)
+
+    @staticmethod
+    def _first_sentence(text: str) -> str:
+        if not text:
+            return ""
+        parts = re.split(r"(?<=[.!?])\s+", text.strip(), maxsplit=1)
+        return (parts[0] if parts else "").strip().lower()
+
+    @staticmethod
+    def _question_sentences(text: str) -> List[str]:
+        if not text or "?" not in text:
+            return []
+        return [
+            s.strip().lower()
+            for s in re.split(r"(?<=[.!?])\s+", text.strip())
+            if s.strip().endswith("?")
+        ]
+
+    @staticmethod
+    def _is_generic_fallback(text: str) -> bool:
+        lowered = " ".join((text or "").lower().split())
+        if not lowered:
+            return False
+        markers = (
+            "i don't have that on hand",
+            "i don't have a verified answer",
+            "get you in front of someone who can help",
+            "better answered by the team directly",
+            "hello again. how can i help you with your business today?",
+            "certainly. what would you like help with regarding your business?",
+        )
+        return any(m in lowered for m in markers)
+
+    @staticmethod
     def _recent_assistant_messages(state: ConversationState) -> List[str]:
         return [
             m.get("content", "")
@@ -1343,21 +1565,98 @@ class ChatOrchestrator:
             if m.get("role") == "assistant"
         ][-_REPETITION_LOOKBACK:]
 
-    def _is_repeated_reply(self, state: ConversationState, reply: str) -> bool:
-        """True when `reply` is a near-duplicate of a recent assistant turn."""
-        if not reply:
+    def _is_repeated_reply(
+        self,
+        state: ConversationState,
+        reply: str,
+        user_message: str = "",
+    ) -> bool:
+        """True when `reply` repeats a recent assistant turn, opening, question, or fallback."""
+        if not reply or self._visitor_requested_repeat(user_message):
             return False
         new_tokens = self._reply_tokens(reply)
         if not new_tokens:
             return False
+        new_first = self._first_sentence(reply)
+        new_first_words = self._reply_tokens(new_first)
+        new_questions = self._question_sentences(reply)
+        is_fallback = self._is_generic_fallback(reply)
+
         for prev in self._recent_assistant_messages(state):
             if not prev:
                 continue
             if prev.strip() == reply.strip():
                 return True
-            if self._jaccard(new_tokens, self._reply_tokens(prev)) >= _REPETITION_JACCARD_THRESHOLD:
+            if (
+                len(new_tokens) >= 8
+                and self._jaccard(new_tokens, self._reply_tokens(prev)) >= _REPETITION_JACCARD_THRESHOLD
+            ):
+                return True
+            # Repeated opening sentence (>= 5 words)
+            prev_first = self._first_sentence(prev)
+            if new_first and prev_first and len(new_first_words) >= 5:
+                if self._jaccard(new_first_words, self._reply_tokens(prev_first)) >= 0.85:
+                    return True
+            # Repeated question sentence
+            if new_questions:
+                prev_questions = self._question_sentences(prev)
+                for nq in new_questions:
+                    nq_tokens = self._reply_tokens(nq)
+                    if len(nq_tokens) < 4:
+                        continue
+                    for pq in prev_questions:
+                        if self._jaccard(nq_tokens, self._reply_tokens(pq)) >= 0.72:
+                            return True
+            # Repeated generic fallback loop
+            if is_fallback and self._is_generic_fallback(prev):
                 return True
         return False
+
+    def _context_aware_non_repetitive_fallback(
+        self,
+        state: ConversationState,
+        user_message: str,
+        previous_reply: str,
+    ) -> str:
+        """Safe, non-repetitive alternative when regeneration fails or still repeats."""
+        if self._looks_like_correction_or_frustration(user_message):
+            candidates = [
+                "I hear you, and I apologize for repeating myself. What specific detail can I clarify for you right now?",
+                "Fair point — let's reset. What is the main question you'd like me to answer directly?",
+            ]
+        elif self._is_generic_fallback(previous_reply):
+            candidates = [
+                "I don't have more detail on that specific point here — if you'd like, you can "
+                + LINK["booking"] + " with our team or tell me what outcome you're aiming for so I can point you in the right direction.",
+                "Our team can give you the exact answer on a quick call — you can "
+                + LINK["booking"] + " or reach us via " + LINK["contact"] + ".",
+            ]
+        elif state.in_intake or state.qualification_data or state.intake_data:
+            known = {**(state.intake_data or {}), **(state.qualification_data or {})}
+            candidates = []
+            if not known.get("goals") and not known.get("pain_point"):
+                candidates.append("To make sure I'm focusing on the right thing, what outcome matters most for you here?")
+            if not known.get("timeline"):
+                candidates.append("Do you have a target timeframe in mind for getting started?")
+            if not known.get("budget_band"):
+                candidates.append("Do you have a rough budget range in mind so our team can scope options?")
+            candidates.extend([
+                "Happy to either answer any specific questions about how we work, or help you "
+                + LINK["booking"] + " with our team.",
+                "Let's focus on what's most useful to you right now — what would you like to cover next?",
+            ])
+        else:
+            candidates = [
+                "Let me take a different angle — what specific aspect would be most helpful to cover next?",
+                "Happy to help with a specific question about our services, or you can "
+                + LINK["booking"] + " with our team directly.",
+            ]
+
+        recent = {m.strip().lower() for m in self._recent_assistant_messages(state) if m}
+        for c in candidates:
+            if c.strip().lower() not in recent and c.strip() != (previous_reply or "").strip():
+                return c
+        return candidates[-1]
 
     async def _regenerate_without_repetition(
         self,
@@ -1843,6 +2142,8 @@ class ChatOrchestrator:
 
     @staticmethod
     def _looks_like_name_recall_question(message: str) -> bool:
+        if _NAME_RECALL_RE.search(message or ""):
+            return True
         text = " ".join((message or "").lower().split()).strip(" ?!.,")
         recall_phrases = (
             "whats my name", "what's my name", "what is my name",
@@ -1857,6 +2158,8 @@ class ChatOrchestrator:
     def _looks_like_pricing_question(message: str) -> bool:
         """True when the visitor is asking about cost or pricing."""
         text = " ".join((message or "").lower().split())
+        if re.search(r"\bhow do you (?:\w+ )?charge\b|\bhourly rates?\b|\bfixed[- ]price\b", text):
+            return True
         return any(m in text for m in _PRICING_QUESTION_MARKERS)
 
     @staticmethod
@@ -1934,8 +2237,24 @@ class ChatOrchestrator:
     @staticmethod
     def _looks_like_location_question(message: str) -> bool:
         """True when the visitor asks where we are based."""
-        text = " ".join((message or "").lower().split())
-        return any(m in text for m in _LOCATION_MARKERS)
+        return is_company_location_question(message)
+
+    @staticmethod
+    def _looks_like_company_identity_question(message: str) -> bool:
+        return is_company_identity_question(message)
+
+    @staticmethod
+    def _looks_like_service_lineup_question(message: str) -> bool:
+        return is_service_list_question(message)
+
+    @staticmethod
+    def _looks_like_markets_question(message: str) -> bool:
+        return is_markets_question(message)
+
+    @staticmethod
+    def _looks_like_work_request(message: str) -> bool:
+        """True when the visitor asks to see our work, proof, testimonials, or blog posts."""
+        return is_work_proof_question(message)
 
     @staticmethod
     def _looks_like_founding_question(message: str) -> bool:
@@ -1967,25 +2286,22 @@ class ChatOrchestrator:
 
     @staticmethod
     def _normalize_knowledge_text(message: Optional[str]) -> str:
-        text = (message or "").lower().replace("\u2019", "'").replace("\u2018", "'")
-        text = " ".join(text.translate(_KNOWLEDGE_PUNCT_TABLE).split())
-        padded = f" {text} "
-        for source, replacement in (
-            ("what's ", "what is "),
-            ("whats ", "what is "),
-            ("who's ", "who is "),
-        ):
-            padded = padded.replace(f" {source}", f" {replacement}")
-        tokens = padded.split()
-        while tokens and tokens[0] in _KNOWLEDGE_LEADING_FILLERS:
-            tokens.pop(0)
-        return " ".join(tokens)
+        return normalize_company_text(message or "")
 
     @staticmethod
     def _looks_like_company_knowledge_question(message: str) -> bool:
         text = ChatOrchestrator._normalize_knowledge_text(message)
         if not text:
             return False
+        if (
+            is_company_location_question(message)
+            or is_service_list_question(message)
+            or is_company_identity_question(message)
+            or is_markets_question(message)
+            or is_work_proof_question(message)
+            or is_company_information_question(message)
+        ):
+            return True
         if any(re.search(r"\b" + re.escape(marker) + r"\b", text) for marker in _COMPANY_KNOWLEDGE_DIRECT_MARKERS):
             return True
         if not text.startswith(_COMPANY_CAPABILITY_PREFIXES):
@@ -2000,6 +2316,64 @@ class ChatOrchestrator:
     @staticmethod
     def _looks_like_service_question(message: str) -> bool:
         return ChatOrchestrator._looks_like_company_knowledge_question(message)
+
+    @staticmethod
+    def _is_casual_offtopic_question(message: str) -> bool:
+        """True for a standalone casual or playful question outside our domain."""
+        text = " ".join((message or "").lower().split()).strip()
+        if not text:
+            return False
+        if ChatOrchestrator._message_is_small_talk(text):
+            return True
+        if ChatOrchestrator._looks_like_company_knowledge_question(message):
+            return False
+        if ChatOrchestrator._message_has_business_context(message):
+            return False
+        # Simple arithmetic / calculator-style questions are unrelated casual
+        # turns even when the classifier labels them QUESTION. They must not
+        # fall into progressive discovery or trigger lead capture.
+        arithmetic = re.sub(r"^(?:what(?:'s| is)\s+)?", "", text).strip(" ?!.,")
+        if re.fullmatch(r"[-+]?\d+(?:\s*[+*/%\-]\s*[-+]?\d+)+", arithmetic):
+            return True
+        if re.search(
+            r"\b(?:what else|anything else|more|that|it|this|these|those|"
+            r"previous|earlier|above|why|how so)\b",
+            text,
+        ):
+            return False
+        return bool(re.match(
+            r"^(?:are|is|do|does|can|could|would|will|what|who|where|when)\b",
+            text,
+        ))
+
+    @staticmethod
+    def _looks_like_multi_question(message: str) -> bool:
+        """True when one message asks more than one question."""
+        text = message or ""
+        if text.count("?") >= 2:
+            return True
+        return len(ChatOrchestrator._compound_question_parts(text)) >= 2
+
+    @staticmethod
+    def _message_has_business_context(message: str) -> bool:
+        """True when a general message touches the visitor's business or Abacus."""
+        text = " ".join((message or "").lower().split())
+        if not text:
+            return False
+        terms = (
+            "abacus", "company", "business", "service", "services",
+            "website", "web", " ai", "ai ", "automation", "marketing",
+            "lead", "cyber", "brand", "software", "engineering",
+            "social media", "project", "support", "process", "delivery",
+            "timeline", "pricing", "price", "cost", "budget", "quote",
+            "client", "customer", "work with", "team", "industry",
+            "manufacturing", "smb", "startup", "my site", "our site",
+            "refund", "policy", "policies", "warranty", "guarantee",
+            "office", "offices", "headquarters", "located", "location",
+            "based", "city", "country", "sla",
+        )
+        padded = " " + text + " "
+        return any(term in padded for term in terms)
 
     @staticmethod
     def _matches_company_phrase(text: str, phrases: Tuple[str, ...], max_extra_words: int = 1) -> bool:
@@ -2018,12 +2392,20 @@ class ChatOrchestrator:
         text = ChatOrchestrator._normalize_knowledge_text(message)
         if any(phrase in text for phrase in _COMPANY_TEAM_PHRASES):
             return _COMPANY_TEAM_ANSWER
-        if ChatOrchestrator._matches_company_phrase(text, _COMPANY_IDENTITY_PHRASES):
-            if text.startswith("who are you"):
-                return "I'm Abby, the AI assistant for Abacus Digital. " + _COMPANY_IDENTITY_ANSWER
-            return _COMPANY_IDENTITY_ANSWER
-        if ChatOrchestrator._matches_company_phrase(text, _COMPANY_SERVICES_PHRASES):
-            return _COMPANY_SERVICES_ANSWER
+        if is_company_location_question(message):
+            return _LOCATION_ANSWER
+        if is_markets_question(message):
+            return company_markets_answer()
+        if is_company_differentiation_question(message):
+            return company_differentiation_answer()
+        if is_company_identity_question(message) or ChatOrchestrator._matches_company_phrase(
+            text, _COMPANY_IDENTITY_PHRASES
+        ):
+            return company_identity_answer(message)
+        if is_service_list_question(message) or ChatOrchestrator._matches_company_phrase(
+            text, _COMPANY_SERVICES_PHRASES
+        ):
+            return company_services_answer()
         return None
 
     # ------------------------------------------------------------------
@@ -2178,6 +2560,19 @@ class ChatOrchestrator:
         Shared by every hard short-circuit so the bookkeeping (save, append,
         count, cache) cannot drift between them.
         """
+        _FACTUAL_DETERMINISTIC_EXEMPT = frozenset({
+            "meta_decline", "email_ask", "email_saved_ack", "email_refusal_ack",
+            "name_recall", "location_answer", "founding_answer", "team_size_answer",
+            "startup_stage_answer", "custom_software_answer", "pricing_answer",
+            "identity_answer", "positioning_answer", "hard_questions_answer",
+            "client_urgent_answer", "post_pricing_yes", "static_company_knowledge",
+            "service_lineup",
+        })
+        if (
+            model_used not in _FACTUAL_DETERMINISTIC_EXEMPT
+            and self._is_repeated_reply(state, reply, request.message)
+        ):
+            reply = self._context_aware_non_repetitive_fallback(state, request.message, reply)
         await self._save_message(request.session_id, "user", request.message)
         state.messages.append({"role": "user", "content": request.message})
         state.message_count += 1
@@ -2199,16 +2594,135 @@ class ChatOrchestrator:
             suggestions=list(suggestions or []),
         )
 
+    def _is_advisory_turn(self, message: str, state) -> bool:
+        if state.booking_email_pending or state.email_capture_pending:
+            return False
+        # Advise once we know the business (including this very message), or
+        # when the visitor asks a question in their own words.
+        knows_business = bool(_OWN_BUSINESS_RE.search(message)) or any(
+            m.get("role") == "user" and _OWN_BUSINESS_RE.search(m.get("content") or "")
+            for m in state.messages
+        )
+        if not (
+            knows_business
+            or "?" in message
+            or _QUESTION_OPENER_RE.search(message)
+            or re.search(r"\b(?:choose|trust)\b", message, re.IGNORECASE)
+        ):
+            return False
+        if (
+            extract_email(message)
+            or _NOT_ADVICE_RE.search(message)
+            or self._message_is_small_talk(message)
+            or self._looks_like_meta_instruction(message)
+            or self._looks_like_self_intro_request(message)
+            or self._looks_like_name_recall_question(message)
+            or is_company_location_question(message)
+            or is_location_question(message)
+            or is_service_list_question(message)
+            or is_company_identity_question(message)
+            or self._looks_like_identity_question(message)
+            or self._looks_like_founding_question(message)
+            or self._looks_like_team_size_question(message)
+            or self._looks_like_client_urgent(message)
+            or self._is_marketing_company_question(message)
+            or is_markets_question(message)
+            or is_work_proof_question(message)
+        ):
+            return False
+        # Company questions stay grounded in RAG unless they are about the
+        # visitor ("can Abacus help me with this?").
+        # Choice and trust questions need a reply to this visitor, not a blurb.
+        if re.search(r"\b(?:choose|trust)\b", message, re.IGNORECASE):
+            return True
+        if is_company_information_question(message):
+            return bool(re.search(r"\b(?:my|our|me|this)\b", message, re.IGNORECASE))
+        return True
+
+    async def _advisory_turn(self, request, state):
+        """Consultative reply using conversation history. None = fall back."""
+        system = (
+            SYSTEM_PROMPT_BASE
+            + "\n\nAbacus Digital services: " + ", ".join(OFFICIAL_SERVICE_NAMES)
+            + ".\nBooking link: " + LINK["booking"]
+            + "\n\n" + _ADVICE_INSTRUCTION
+        )
+        memory = getattr(state, "visitor_memory", None)
+        if memory:
+            system += "\n\n" + memory
+        said = " ".join(
+            m.get("content") or "" for m in state.messages if m.get("role") == "user"
+        ) + " " + request.message
+        if mentions_manufacturing(said):
+            system += "\n\n" + MANUFACTURING_KNOWLEDGE
+        history = list(state.messages[-_ADVICE_HISTORY_TURNS:])
+        # Keep the business introduction even in a long conversation.
+        intro = next(
+            (m for m in state.messages
+             if m.get("role") == "user" and _OWN_BUSINESS_RE.search(m.get("content") or "")),
+            None,
+        )
+        if intro and intro not in history:
+            history.insert(0, intro)
+        try:
+            result = await llm_router.generate(
+                messages=[
+                    {"role": "system", "content": system},
+                    *history,
+                    {"role": "user", "content": request.message},
+                ],
+                task_type="general",
+                temperature=0.5,
+                max_tokens=450,
+            )
+        except Exception:
+            logger.exception("Advisory reply failed")
+            result = {"model_used": "error"}
+        reply = (result.get("content") or "").strip()
+        if not reply or result.get("model_used") in (None, "error") or not result.get("ok", True):
+            fallback = manufacturing_sales_answer()
+            if (
+                mentions_manufacturing(said)
+                and re.search(r"\bsales\b|\bcustomers\b|\bleads\b", said, re.IGNORECASE)
+                and not any(m.get("content") == fallback for m in state.messages)
+            ):
+                return await self._reply_deterministic(
+                    request, state, reply=fallback, intent="general",
+                    model_used="positioning_answer", linkify=True,
+                )
+            return None
+        reply = content_guardrails.check_commitment_language(
+            content_guardrails.sanitize_output(strip_past_work_claims(reply))
+        )
+        # Keep lead details flowing; only the extraction is used here.
+        try:
+            turn = await intake_agent.run_turn(request.message, state)
+            if turn.get("extracted"):
+                state.qualification_data.update(turn["extracted"])
+                state.intake_data.update(turn["extracted"])
+                await db.update_lead_fields(request.session_id, dict(turn["extracted"]))
+        except Exception:
+            logger.exception("Lead extraction failed on advisory turn")
+        response = await self._reply_deterministic(
+            request, state, reply=reply, intent="general",
+            model_used=result["model_used"], linkify=True,
+        )
+        await self._maybe_notify_new_lead(state)
+        return response
+
     def _deterministic_rules(self) -> Tuple[Tuple[Any, Dict[str, Any]], ...]:
         """Ordered (matcher, reply spec) pairs. First match wins."""
         return (
+            (is_results_guarantee_question, dict(
+                reply=results_guarantee_answer(), intent="general",
+                model_used="static_company_knowledge", linkify=True)),
             (self._is_marketing_company_question, dict(
                 reply=_IS_MARKETING_COMPANY_ANSWER, intent="general",
                 model_used="positioning_answer", linkify=True)),
             (self._looks_like_hard_question, dict(
                 reply=_HARD_QUESTIONS_ANSWER, intent="general",
                 model_used="hard_questions_answer", linkify=True,
-                suggestions=list(_CTA_SUGGESTIONS))),
+                suggestions=[])),
             (self._looks_like_client_urgent, dict(
                 reply=_CLIENT_URGENT_ANSWER, intent="client_support",
                 model_used="client_urgent_answer", linkify=True)),
@@ -2231,6 +2745,15 @@ class ChatOrchestrator:
             (self._looks_like_identity_question, dict(
                 reply=_IDENTITY_ANSWER, intent="general",
                 model_used="identity_answer", linkify=True)),
+            (self._looks_like_company_identity_question, dict(
+                reply=company_identity_answer(), intent="general",
+                model_used="static_company_knowledge", linkify=True)),
+            (self._looks_like_service_lineup_question, dict(
+                reply=company_services_answer(), intent="general",
+                model_used="service_lineup", linkify=True)),
+            (self._looks_like_markets_question, dict(
+                reply=company_markets_answer(), intent="general",
+                model_used="static_company_knowledge", linkify=True)),
         )
 
     # ------------------------------------------------------------------
@@ -2269,12 +2792,13 @@ class ChatOrchestrator:
             state.messages.append({"role": "user", "content": request.message})
             state.message_count += 1
             reply = await self._converse_self_intro(request.message, state)
-            if reply and self._is_repeated_reply(state, reply):
+            if reply and self._is_repeated_reply(state, reply, request.message):
                 alternative = await self._regenerate_without_repetition(
                     state, request.message, reply
                 )
-                if alternative:
-                    reply = alternative
+                reply = alternative or self._context_aware_non_repetitive_fallback(
+                    state, request.message, reply
+                )
             await self._save_message(
                 session_id=request.session_id,
                 role="assistant",
@@ -2296,7 +2820,68 @@ class ChatOrchestrator:
         # HARD SHORT-CIRCUITS: fixed-template answers (positioning, hard
         # questions, urgent client, startup stage, location, founding, team
         # size, pricing, identity).
+        # A message with several questions must not be answered by a
+        # single-fact template that ignores the rest of the message.
+        multi_part_message = self._looks_like_multi_question(request.message)
+        company_question_message = self._looks_like_company_knowledge_question(
+            request.message
+        )
+        _SINGLE_FACT_MODELS = {
+            "location_answer", "founding_answer", "team_size_answer",
+            "identity_answer", "static_company_knowledge", "service_lineup",
+            "startup_stage_answer",
+        }
+        # Identity + location asked together: both are approved facts, so
+        # answer both at once instead of leaving it to RAG.
+        compound_answer = compound_identity_location_answer(request.message)
+        if compound_answer:
+            return await self._reply_deterministic(
+                request, state, reply=compound_answer, intent="general",
+                model_used="positioning_answer", linkify=True,
+            )
+
+        # "i m rito" / "my name is rito": remember it and say so.
+        intro_name = self._bare_name_intro(request.message)
+        if intro_name and not (state.booking_email_pending or state.email_capture_pending):
+            state.qualification_data["name"] = intro_name
+            await db.update_lead_fields(request.session_id, {"name": intro_name})
+            return await self._reply_deterministic(
+                request, state,
+                reply=f"Nice to meet you, {intro_name}. What can I help you with?",
+                intent="general", model_used="name_recall",
+            )
+
+        terms = policy_answer(request.message)
+        if terms and not (state.booking_email_pending or state.email_capture_pending):
+            return await self._reply_deterministic(
+                request, state, reply=terms, intent="general",
+                model_used="positioning_answer", linkify=True,
+            )
+
+        # Keep a stated sales goal in play: then advise instead of re-asking.
+        sales_known = any(
+            m.get("role") == "user" and re.search(r"\bsales\b|\bcustomers\b|\bleads\b", m.get("content") or "", re.IGNORECASE)
+            for m in state.messages
+        )
+        industry = manufacturing_answer(request.message)
+        if industry and not sales_known and not (
+            state.booking_email_pending or state.email_capture_pending
+        ):
+            return await self._reply_deterministic(
+                request, state, reply=industry, intent="general",
+                model_used="positioning_answer", linkify=True,
+            )
+
+        # Ongoing business conversation: advise with the full history, before
+        # keyword routing can treat a follow-up as an unrelated message.
+        if self._is_advisory_turn(request.message, state):
+            advised = await self._advisory_turn(request, state)
+            if advised is not None:
+                return advised
+
         for matcher, spec in self._deterministic_rules():
+            if multi_part_message and spec.get("model_used") in _SINGLE_FACT_MODELS:
+                continue
             if matcher(request.message):
                 return await self._reply_deterministic(request, state, **spec)
 
@@ -2318,8 +2903,12 @@ class ChatOrchestrator:
             )
 
         # HARD SHORT-CIRCUIT: identity introductions go straight to intake.
+        # Never hijack an informational question, a multi-part message, or a
+        # request to explain how we work.
         if (
     self._message_introduces_identity(request.message)
+    and not multi_part_message
+    and not company_question_message
     and not any(
         marker in request.message.lower()
         for marker in ("i run", "we run", "i own", "we own", "we manufacture", "i manufacture")
@@ -2470,6 +3059,7 @@ class ChatOrchestrator:
         routed_message = request.message
         company_knowledge_turn = False
         meta_instruction_turn = False
+        standalone_conversational_turn = False
         classification = await intent_classifier.classify(
             message=routed_message,
             conversation_history=state.messages,
@@ -2522,13 +3112,12 @@ class ChatOrchestrator:
                     )
                     intent = classification["intent"]
 
-                # --- HARDCODED BYPASS FOR WORKS ---
-                _msg_lower = routed_message.lower()
-                if any(k in _msg_lower for k in ["your work", "your works", "portfolio", "case stud", "past project", "show me your", "examples of your"]):
-                    intent = Intent.QUESTION  # Force RAG intent to bypass the intake questionnaire
+                # Work / portfolio / testimonial / blog requests: keep them out of
+                # the intake questionnaire; rag_engine answers from real site pages.
+                if self._looks_like_work_request(routed_message):
+                    intent = Intent.QUESTION
                     company_knowledge_turn = True
-                    print("[DEBUG] Bypassing intake. Forcing RAG for works request.")
-                # -----------------------------------
+                    logger.debug("Work/portfolio request: forcing RAG question turn")
                 elif self._looks_like_company_knowledge_question(routed_message):
                     intent = Intent.QUESTION
                     company_knowledge_turn = True
@@ -2539,16 +3128,37 @@ class ChatOrchestrator:
                     state.in_intake
                     and intent in (Intent.QUALIFICATION, Intent.GENERAL, Intent.PROJECT_INTAKE)
                     and self._message_looks_like_discovery_continuation(routed_message)
+                    and not (
+                        intent == Intent.GENERAL
+                        and (
+                            routed_message.strip().endswith("?")
+                            or self._message_is_small_talk(routed_message)
+                        )
+                    )
                 ):
                     intent = Intent.PROJECT_INTAKE
 
                 state.current_intent = intent
+
+                # A standalone question or casual remark in a later turn must
+                # not be pulled into an earlier discovery conversation.
+                standalone_conversational_turn = (
+                    intent in (Intent.GENERAL, Intent.QUESTION)
+                    and not company_knowledge_turn
+                    and not meta_instruction_turn
+                    and (
+                        routed_message.strip().endswith("?")
+                        or self._message_is_small_talk(routed_message)
+                        or self._is_casual_offtopic_question(routed_message)
+                    )
+                )
 
                 progressive_decision = None
                 explicit_turn_action = self._explicit_action_for_intent(intent)
                 explicit_context_switch = (
                     not company_knowledge_turn
                     and not meta_instruction_turn
+                    and not standalone_conversational_turn
                     and self._message_has_explicit_context_switch(routed_message)
                 )
                 progressive_intent = (
@@ -2556,6 +3166,7 @@ class ChatOrchestrator:
                     or (
                         not company_knowledge_turn
                         and not meta_instruction_turn
+                        and not standalone_conversational_turn
                         and not explicit_turn_action
                         and self._progressive_discovery_intent(intent)
                     )
@@ -2622,12 +3233,14 @@ class ChatOrchestrator:
         explicit_context_switch = (
             not company_knowledge_turn
             and not meta_instruction_turn
+            and not standalone_conversational_turn
             and self._message_has_explicit_context_switch(request.message)
         )
         final_progressive_intent = (
             not email_capture_consumed
             and not company_knowledge_turn
             and not meta_instruction_turn
+            and not standalone_conversational_turn
             and (
                 self._progressive_discovery_intent(intent)
                 or intent == Intent.QUALIFICATION
@@ -2671,6 +3284,7 @@ class ChatOrchestrator:
                 and getattr(final_progressive_decision, "action", None) == "ask"
                 and getattr(final_progressive_decision, "question", None)
                 and not response_data.get("brief_ready", False)
+                and not self._looks_like_correction_or_frustration(request.message)
                 and not (
                     _handler_owns_wording
                     and not explicit_context_switch
@@ -2700,6 +3314,8 @@ class ChatOrchestrator:
             lead_capture_decision.allowed
             and not company_knowledge_turn
             and not meta_instruction_turn
+            and not standalone_conversational_turn
+            and not response_data.get("informational_turn")
             and not ack_prefix
             and not state.booking_email_pending
             and not response_data.get("brief_ready", False)
@@ -2722,6 +3338,8 @@ class ChatOrchestrator:
             message = self._strip_forbidden_openers(message)
             message = self._enforce_first_person(message)
             message = self._strip_kb_leak(message)
+            if (response_data.get("model_used") or "") not in _DETERMINISTIC_MODELS | {"hard_questions_answer"}:
+                message = strip_past_work_claims(message)
             message = self._strip_refusal_tail(message)
             message = self._strip_asterisk_footnote(message)
             message = self._strip_duplicate_pricing_footnote(message)
@@ -2733,8 +3351,12 @@ class ChatOrchestrator:
             # Shape guard: the reply must have a head (answer) and a tail
             # (follow-through). If it's a bare one-sentence fact, regenerate
             # once with an explicit instruction to add the tail.
+            # Shape guard: skip for RAG QUESTION answers (which are already grounded
+            # and may be concise 1-2 sentence factual replies).
             if (
-                (response_data.get("model_used") or "") not in _DETERMINISTIC_MODELS
+                not response_data.get("informational_turn")
+                and intent not in (Intent.QUESTION, Intent.GENERAL)
+                and (response_data.get("model_used") or "") not in _DETERMINISTIC_MODELS
                 and getattr(llm_router, 'configured', True)
                 and not self._reply_has_shape(response_data["message"])
             ):
@@ -2768,11 +3390,16 @@ class ChatOrchestrator:
                 except Exception:
                     logger.exception("Shape-guard regen failed")
 
-            # Compound-question guard: if the visitor asked multiple questions
-            # and the reply only addressed some, regenerate once with the missed
-            # questions named. One clause per question keeps the reply tight.
+            # Compound-question guard: skip for Intent.QUESTION (RAG already handles
+            # multi-part relevance and grounded regeneration with retrieved evidence).
             compound_qs = self._compound_question_parts(request.message)
-            if len(compound_qs) >= 2 and getattr(llm_router, 'configured', True):
+            if (
+                intent != Intent.QUESTION
+                and not response_data.get("informational_turn")
+                and (response_data.get("model_used") or "") not in _DETERMINISTIC_MODELS
+                and len(compound_qs) >= 2
+                and getattr(llm_router, 'configured', True)
+            ):
                 missing = self._reply_covers_questions(response_data["message"], compound_qs)
                 if missing:
                     compound_instruction = (
@@ -2803,18 +3430,56 @@ class ChatOrchestrator:
                     except Exception:
                         logger.exception("Compound-question regen failed")
 
-            # Anti-repetition. Deterministic templates are idempotent by design
-            # and are never regenerated.
-            if (
-                (response_data.get("model_used") or "") not in _DETERMINISTIC_MODELS
-                and getattr(llm_router, 'configured', True)
-                and self._is_repeated_reply(state, response_data["message"])
-            ):
-                alternative = await self._regenerate_without_repetition(
-                    state, request.message, response_data["message"]
+            # Anti-repetition: applies to both LLM and non-exempt template/fallback
+            # responses so deterministic fallbacks cannot loop endlessly.
+            _anti_rep_exempt = frozenset({
+                "meta_decline", "email_ask", "email_saved_ack",
+                "email_refusal_ack", "name_recall",
+                "work_proof", "service_lineup",
+            })
+            _model_tag = response_data.get("model_used") or ""
+            print("\n=== ANTI-REP DEBUG ===")
+            print("Intent:", intent)
+            print("Model:", _model_tag)
+            print("Current answer:", response_data["message"])
+            print("Previous assistant messages:", self._recent_assistant_messages(state))
+            print("Repeated:", self._is_repeated_reply(
+                state, response_data["message"], request.message
+            ))
+            print("=== END DEBUG ===\n")
+            _direct_company_answer = (
+                intent == Intent.QUESTION
+                and any(
+                    term in request.message.lower()
+                    for term in (
+                        "build", "website", "websites", "sites",
+                        "service", "services", "office", "offices",
+                        "located", "location", "headquarters",
+                        "certification", "certified", "sla",
+                        "cybersecurity", "design", "manufacturing",
+                        "experience", "team", "provide", "offer",
+                    )
                 )
-                if alternative:
-                    response_data["message"] = alternative
+                and not self._is_generic_fallback(response_data["message"])
+            )
+            if (
+                not _direct_company_answer
+                and _model_tag not in _anti_rep_exempt
+                and self._is_repeated_reply(
+                    state, response_data["message"], request.message
+                )
+            ):
+                alternative = None
+                if _model_tag not in _DETERMINISTIC_MODELS and getattr(llm_router, 'configured', True):
+                    alternative = await self._regenerate_without_repetition(
+                        state, request.message, response_data["message"]
+                    )
+                response_data["message"] = (
+                    alternative
+                    or self._context_aware_non_repetitive_fallback(
+                        state, request.message, response_data["message"]
+                    )
+                )
 
             response_data["message"] = linkify_services(response_data["message"])
             response_data["message"] = content_guardrails.sanitize_output(response_data["message"])
@@ -2860,6 +3525,29 @@ class ChatOrchestrator:
             title=generated_title or state.title,
         )
 
+    @staticmethod
+    def _bare_name_intro(message: str) -> str:
+        """The name, when the whole message is just an introduction."""
+        text = (message or "").strip().rstrip(" .!")
+        found = _NAME_IN_HISTORY_RE.search(text)
+        if not found or found.end() != len(text):
+            return ""
+        word = found.group(1).lower()
+        if word in _NAME_INTRO_STOPWORDS or word in _NOT_NAMES:
+            return ""
+        return word.capitalize()
+
+    @staticmethod
+    def _name_from_history(state) -> str:
+        """Latest self-introduced name, e.g. "hey i am john"."""
+        for turn in reversed(state.messages):
+            if turn.get("role") != "user":
+                continue
+            found = _NAME_IN_HISTORY_RE.search(turn.get("content") or "")
+            if found and found.group(1).lower() not in _NAME_INTRO_STOPWORDS | _NOT_NAMES:
+                return found.group(1).capitalize()
+        return ""
+
     def _name_recall_reply(self, state: ConversationState) -> str:
         def _get(key: str) -> str:
             return (
@@ -2867,7 +3555,7 @@ class ChatOrchestrator:
                 or (state.qualification_data.get(key) or "").strip()
             )
 
-        name = _get("name")
+        name = _get("name") or self._name_from_history(state)
         company = _get("company")
         business_type = _get("business_type")
 
@@ -3106,6 +3794,8 @@ class ChatOrchestrator:
         if intent == Intent.GREETING:
             return await self._handle_greeting(message, state)
         if intent == Intent.QUESTION:
+            if self._is_casual_offtopic_question(message):
+                return await self._handle_general(message, state)
             return await self._handle_question(message, state)
         if intent == Intent.PROJECT_INTAKE:
             return await self._handle_intake(message, state)
@@ -3121,6 +3811,9 @@ class ChatOrchestrator:
                 last_assistant
                 and "what kind of business are you running?"
                 in last_assistant.get("content", "").lower()
+                and not message.strip().endswith("?")
+                and not self._looks_like_company_knowledge_question(message)
+                and not self._looks_like_service_question(message)
             ):
                 return await self._handle_qualification(message, state)
 
@@ -3166,35 +3859,45 @@ class ChatOrchestrator:
             "suggestions": GREETING_SUGGESTIONS,
         }
 
-    def _company_static_response(self, answer: str, cost: float = 0.0) -> Dict[str, Any]:
+    def _company_static_response(
+        self,
+        answer: str,
+        cost: float = 0.0,
+        source_link: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        # No generic "Book a call" chips on a factual answer.
         return {
-            "message": answer,
-            "source_link": {
-                "label": _COMPANY_SOURCE_LABEL,
-                "url": _COMPANY_SOURCE_URL,
-            },
+            "message": linkify_services(answer),
+            "source_link": source_link,
             "model_used": "static_company_knowledge",
             "cost": cost,
-            "suggestions": list(_COMPANY_KNOWLEDGE_SUGGESTIONS),
+            "suggestions": [],
+            "informational_turn": True,
         }
 
     async def _handle_question(self, message, state):
         company_question = self._looks_like_company_knowledge_question(message)
-        if company_question:
-            company_answer = self._company_knowledge_answer(message)
-            if company_answer:
-                if self._matches_company_phrase(
-                    self._normalize_knowledge_text(message),
-                    _COMPANY_SERVICES_PHRASES,
-                ):
-                    company_answer += (
-                        "\n\nTo help us understand your requirements, "
-                        "what kind of business are you running?"
-                    )
-                    response = self._company_static_response(company_answer)
-                    response["suggestions"] = suggestions_for_field("business_type")
-                    return response
-                return self._company_static_response(company_answer)
+        multi_part = self._looks_like_multi_question(message)
+
+        # Stable approved company facts are answered deterministically only
+        # when the message asks exactly that one thing.
+        if not multi_part:
+            if self._looks_like_location_question(message):
+                return self._company_static_response(_LOCATION_ANSWER)
+            if self._looks_like_founding_question(message):
+                return self._company_static_response(_FOUNDING_ANSWER)
+            if is_company_differentiation_question(message):
+                return self._company_static_response(company_differentiation_answer())
+            if self._looks_like_company_identity_question(message):
+                return self._company_static_response(company_identity_answer(message))
+            if self._looks_like_service_lineup_question(message):
+                return self._company_static_response(
+                    company_services_answer(),
+                    source_link={"label": _COMPANY_SOURCE_LABEL, "url": _COMPANY_SOURCE_URL},
+                )
+            if self._looks_like_markets_question(message):
+                return self._company_static_response(company_markets_answer())
+
         try:
             result = await rag_engine.answer(
                 query=message,
@@ -3204,20 +3907,30 @@ class ChatOrchestrator:
             if not company_question:
                 raise
             logger.exception(
-                "RAG failed on company knowledge question for session %s; "
-                "using deterministic company overview",
+                "RAG failed on company knowledge question for session %s",
                 state.session_id,
             )
-            return self._company_static_response(_COMPANY_SERVICES_ANSWER)
-        if (
-            company_question
-            and result.get("grounded") is False
-            and not result.get("sources")
+            return {
+                "message": (
+                    "I’m having trouble finding a reliable answer in the "
+                    "information available to me right now. Could you ask "
+                    "that a little more specifically?"
+                ),
+                "model_used": "rag_unavailable",
+                "cost": 0.0,
+                "suggestions": [],
+                "informational_turn": True,
+            }
+
+        if result.get("model_used") == "error" and re.search(
+            r"\b(?:choose|different)\b", message, re.IGNORECASE
         ):
-            return self._company_static_response(
-                _COMPANY_SERVICES_ANSWER, cost=result.get("cost", 0.0)
-            )
-        for source in result["sources"]:
+            return self._company_static_response(company_differentiation_answer())
+
+        sources = result.get("sources") or []
+        # Do not replace an unsupported RAG answer with a generic company pitch.
+        # The RAG engine's grounded fallback is safer and more honest here.
+        for source in sources:
             if source not in state.service_interests:
                 state.service_interests.append(source)
         if state.service_interests:
@@ -3225,20 +3938,33 @@ class ChatOrchestrator:
                 state.session_id,
                 {"service_interest": ", ".join(state.service_interests[:3])},
             )
+        answer_text = result.get("answer", "")
+        if result.get("model_used") in ("work_proof", "service_lineup"):
+            # Deterministic, already clean. _polish_reply would flatten the
+            # list of links into one line.
+            answer_text = self._enforce_first_person(answer_text)
+        else:
+            answer_text = self._polish_reply(answer_text)
         return {
-            "message": self._polish_reply(result["answer"]),
+            "message": answer_text,
             "source_link": result.get("source_link"),
-            "model_used": result["model_used"],
-            "cost": result["cost"],
+            "model_used": result.get("model_used"),
+            "cost": result.get("cost", 0.0),
             "suggestions": self._followup_suggestions(result),
+            "informational_turn": True,
         }
 
     @staticmethod
     def _followup_suggestions(rag_result):
+        # No generic "Book a call" / "See other services" chips on factual answers.
+        if rag_result.get("model_used") in (
+            "work_proof", "service_lineup", "static_company_knowledge"
+        ):
+            return []
         sources = rag_result.get("sources") or []
         if sources:
-            return [f"Tell me more about {sources[0]}", "Book a call", "See other services"]
-        return QUESTION_FOLLOWUP_SUGGESTIONS
+            return [f"Tell me more about {sources[0]}"]
+        return []
 
     async def _handle_qualification(self, message, state):
         result = await lead_qualifier.qualify(user_message=message, state=state)
@@ -3270,6 +3996,7 @@ class ChatOrchestrator:
             result["is_qualified"] is False
             and state.message_count > 8
             and not getattr(state, "self_serve_offered", False)
+            and "?" not in message
         ):
             state.self_serve_offered = True
             response["message"] += "\n\n" + booking_handler.generate_self_serve_response(
@@ -3464,22 +4191,53 @@ class ChatOrchestrator:
                 reply = "Thank you for visiting Abacus Digital. Feel free to return whenever you need assistance."
             else:
                 reply = "Certainly. What would you like help with regarding your business?"
-            return {"message": reply, "model_used": "template", "cost": 0.0}
+            return {
+                "message": reply,
+                "model_used": "template",
+                "cost": 0.0,
+                "suggestions": [],
+                "informational_turn": True,
+            }
         if self._looks_like_meta_instruction(message):
             return await self._conversational_reply(message, state)
+        if not self._message_has_business_context(message):
+            reply = await self._conversational_reply(message, state)
+            reply["informational_turn"] = True
+            return reply
         rag_result = await rag_engine.answer(
             query=message,
             conversation_history=state.messages,
         )
-        if rag_result["grounded"] and rag_result["sources"]:
+        if rag_result["grounded"] and (
+            rag_result["sources"]
+            or rag_result.get("model_used") in (
+                "work_proof", "service_lineup", "static_company_knowledge"
+            )
+        ):
             return {
                 "message": rag_result["answer"],
                 "source_link": rag_result.get("source_link"),
                 "model_used": rag_result["model_used"],
                 "cost": rag_result["cost"],
                 "suggestions": self._followup_suggestions(rag_result),
+                "informational_turn": True,
             }
-        return await self._conversational_reply(message, state)
+        if self._message_has_business_context(message):
+            return {
+                "message": rag_result.get("answer") or (
+                    "I don't have a verified answer on that one, and I'd rather "
+                    "not guess. Our team can confirm it for you through "
+                    + LINK["contact"] + "."
+                ),
+                "source_link": rag_result.get("source_link"),
+                "model_used": rag_result.get("model_used", "none"),
+                "cost": rag_result.get("cost", 0.0),
+                "suggestions": [],
+                "informational_turn": True,
+            }
+        reply = await self._conversational_reply(message, state)
+        reply["informational_turn"] = True
+        return reply
 
     @staticmethod
     def _message_is_small_talk(message):
@@ -3493,7 +4251,7 @@ class ChatOrchestrator:
             return True
         return any(text.startswith(p) for p in _NAME_PREFIXES) and len(words) <= 5
 
-    async def _llm_reply(self, state, message, instruction, *, temperature, max_tokens):
+    async def _llm_reply(self, state, message, instruction, *, temperature, max_tokens, include_history=True):
         """One LLM call with the base system prompt plus a turn-specific instruction."""
         memory_note = ""
         visitor_memory = getattr(state, "visitor_memory", None)
@@ -3503,7 +4261,8 @@ class ChatOrchestrator:
             "role": "system",
             "content": SYSTEM_PROMPT_BASE + memory_note + "\n\n" + instruction,
         }]
-        messages.extend(state.messages[-6:])
+        if include_history:
+            messages.extend(state.messages[-6:])
         messages.append({"role": "user", "content": message})
         return await llm_router.generate(
             messages=messages,
@@ -3533,23 +4292,24 @@ class ChatOrchestrator:
             )
         else:
             instruction = (
-                "The user sent a message that is not about Abacus Digital, "
-                "their project, or their business. Answer their question "
-                "directly and briefly, in one or two sentences. Do NOT "
-                "mention the earlier project, the discovery conversation, "
-                "or their website. Do NOT ask them about their business. "
-                "Do NOT offer to return to a previous topic. Do NOT append "
-                "a follow-up question about Abacus. If they want to come "
-                "back to the project, they will. Just answer what they asked.\n\n"
-                "If — and only if — your answer naturally touches on us, "
-                "our services, or how we work, lead with the partnership: "
-                "we work alongside the team, we commit to the outcome, we "
-                "stay accountable over months, not weeks. Never end on "
-                "'launch' or 'delivery' as the payoff — the payoff is the "
-                "partnership."
+                "The user sent a casual, unrelated, or general question. Answer "
+                "it directly and naturally in one or two short sentences, as "
+                "Abby, the Abacus Digital assistant. If it is a playful question, "
+                "reply lightly and briefly without pretending to be something you "
+                "are not. Do NOT mention the earlier project, the discovery "
+                "conversation, their website, or our services unless the question "
+                "is actually about them. Do NOT ask about their business. Do NOT "
+                "append a sales or qualification question, a call or booking "
+                "offer, a contact link, or a discovery question. Do NOT offer to "
+                "return to a previous topic. Just answer what they asked."
             )
         result = await self._llm_reply(
-            state, message, instruction, temperature=0.7, max_tokens=200
+            state,
+            message,
+            instruction,
+            temperature=0.7,
+            max_tokens=200,
+            include_history=bool(self._looks_like_meta_instruction(message) or self._looks_like_self_intro_request(message)),
         )
         return {
             "message": result["content"],
