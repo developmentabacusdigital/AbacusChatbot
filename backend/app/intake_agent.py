@@ -497,20 +497,14 @@ class IntakeAgent:
             )
 
         # AI-first response ownership.
-        # The LLM's reply stands unless it genuinely missed the target. Only
-        # then does the deterministic fallback replace it — and never overwrite
-        # when the visitor asked a direct question or corrected/expressed frustration.
+        # Preserve every non-empty LLM response, including solution-oriented
+        # answers when discovery is still incomplete. Deterministic fallback
+        # should only take over when the model returned no usable response.
         next_target = self.problem_state_engine.next_question(updated_problem_state)
         model_response = (data.get("response") or "").strip()
         response = model_response
-        allow_freeform = (
-            _looks_like_direct_question(user_message)
-            or _looks_like_correction_or_frustration(user_message)
-        )
-        if (
-            next_target
-            and (not model_response or (not allow_freeform and not self._response_addresses_target(model_response, next_target)))
-        ):
+
+        if next_target and not model_response:
             response = self._fallback_question(
                 state.intake_data, target=next_target, problem_state=updated_problem_state
             )
