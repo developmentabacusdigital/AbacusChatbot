@@ -1422,11 +1422,15 @@ class RAGEngine:
                 str(x or "")
                 for x in (url, title, meta.get("section"), meta.get("source"))
             ).lower()
-            is_case_study = any(
-                token in hay
+            url_path = urlparse(url).path.lower()
+            # Don't promote an educational blog post to client proof just
+            # because its title/body mentions "case study" or "portfolio".
+            # A case study must be identifiable from its dedicated URL path.
+            is_case_study = "/blog/" not in url_path and any(
+                token in url_path
                 for token in (
-                    "case-stud", "case_stud", "casestud", "case study",
-                    "success-stor", "portfolio", "our-work", "/work/",
+                    "case-stud", "case_stud", "casestud", "success-stor",
+                    "portfolio", "/our-work/", "/work/", "/project/",
                 )
             )
             snippet = self._snippet(r.get("text") or "", title)

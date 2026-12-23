@@ -582,12 +582,18 @@ def policy_answer(message: str) -> Optional[str]:
     """Confident, answer-first replies that state only approved facts."""
     text = normalize_company_text(message)
     contact = "[our team](" + COMPANY_BASE_URL + "/contact)"
-    if re.search(r"\bestablished company\b|\bhow long have you\b", text):
+    if re.search(
+        r"\bestablished company\b|\bhow long have you\b|"
+        r"\bwhen (?:were|was) (?:you|abacus(?: digital)?) founded\b|"
+        r"\bhow long (?:has abacus|have you) been (?:operating|in business)\b",
+        text,
+    ):
         return (
-            "Yes. Abacus Digital was founded in 2001 as an engineering consultancy, "
-            "and we're based in Kolkata, India.\n\nToday we're a team of 10 to 50 "
-            "people with engineering roots, working with small and mid-sized businesses "
-            "across the US and Europe on digital growth and technology."
+            "Yes. Abacus Digital was founded in 2001 as an engineering consultancy "
+            "serving US clients. We're headquartered in Kolkata, India, and work "
+            "with small and mid-sized businesses across the US and Europe. Over "
+            "the years, we've expanded into digital growth and technology services, "
+            "including web, AI, automation, and cybersecurity."
         )
     about = re.search(
         r"^(?:and )?(?:what|how) about (software|technology|tech|construction|logistics)\b", text
@@ -620,14 +626,18 @@ def policy_answer(message: str) -> Optional[str]:
             "and whether it must be returned or deleted. I can't confirm a standard "
             "confidentiality policy here, so please agree the details with " + contact + "."
         )
-    if re.search(r"\bafter (?:a |the )?(?:project|delivery|launch)\b|\bongoing support\b|\bstops working\b", text):
+    if re.search(
+        r"\bafter (?:a |the )?(?:project|delivery|launch)\b|"
+        r"\bongoing support\b|\bstops working\b|"
+        r"\bmaintenance after (?:the )?project\b|\bwhat happens after (?:a )?project\b",
+        text,
+    ):
         return (
-            "Support should be settled before the project starts. We'd suggest "
-            "agreeing:\n\n- What's covered after launch, and for how long\n"
-            "- How to report a fault and how quickly you need a response\n"
-            "- Who handles updates and monitoring\n\n"
-            "Our standard post-project support terms aren't published, so confirm "
-            "them with " + contact + "."
+            "Yes, post-project support can be discussed and agreed as part of the "
+            "engagement. The exact coverage, duration, response times, and maintenance "
+            "arrangement depend on the project and should be written into the scope. "
+            "We don't have a published standard support policy to quote here, so our "
+            "team should confirm the terms before work begins: " + contact + "."
         )
     if re.search(r"\bon time\b|\baccording to plan\b", text):
         return (

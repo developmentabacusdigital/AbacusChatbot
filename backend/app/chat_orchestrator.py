@@ -2914,8 +2914,13 @@ class ChatOrchestrator:
                 intent="general", model_used="name_recall",
             )
 
+        # Keep verified company/process answers out of the generic conversation/RAG
+        # fallback. The gate must cover every question policy_answer can answer.
         terms = policy_answer(request.message) if re.search(
-            r"\b(?:nda|non.disclosure|confidential\w*|hourly|fixed.price)\b|how do you (?:\w+ )?charge",
+            r"\b(?:nda|non.disclosure|confidential\w*|hourly|fixed.price|"
+            r"established company|founded|founding|ongoing support|post[- ]project|"
+            r"maintenance|stops working|after (?:a |the )?project|how long have you)\b|"
+            r"how do you (?:\w+ )?charge",
             request.message, re.IGNORECASE,
         ) else None
         if terms and not (state.booking_email_pending or state.email_capture_pending):
@@ -3957,10 +3962,9 @@ class ChatOrchestrator:
             if self._looks_like_company_identity_question(message):
                 return self._company_static_response(company_identity_answer(message))
             if self._looks_like_service_lineup_question(message):
-                return self._company_static_response(
-                    company_services_answer(),
-                    source_link={"label": _COMPANY_SOURCE_LABEL, "url": _COMPANY_SOURCE_URL},
-                )
+                # Service URLs are already embedded in the answer; a second
+                # source-link bubble repeats the same CTA and service page.
+                return self._company_static_response(company_services_answer())
             if self._looks_like_markets_question(message):
                 return self._company_static_response(company_markets_answer())
 
@@ -4260,6 +4264,19 @@ class ChatOrchestrator:
             return {
                 "message": reply,
                 "model_used": "template",
+                "cost": 0.0,
+                "suggestions": [],
+                "informational_turn": True,
+            }
+        # These questions are often routed to the general handler (especially
+        # when phrased conversationally). Resolve them with approved templates
+        # before the model can add repetition, unsupported claims, or a fallback.
+        company_answer = self._company_knowledge_answer(message)
+        if company_answer:
+            return {
+                "message": linkify_services(company_answer),
+                "source_link": None,
+                "model_used": "static_company_knowledge",
                 "cost": 0.0,
                 "suggestions": [],
                 "informational_turn": True,
