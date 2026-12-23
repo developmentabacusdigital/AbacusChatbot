@@ -363,6 +363,29 @@ def is_company_identity_question(message: str) -> bool:
     ))
 
 
+_US = r"(?:this company|your company|you|abacus(?: digital)?)"
+_TRUST_CLAUSE_RE = re.compile(r"^why (?:should|would|can) (?:i|we) trust " + _US + r"$")
+_BASED_CLAUSE_RE = re.compile(
+    r"^where (?:is|are) " + _US + r" (?:based|located|headquartered)$"
+)
+
+
+def trust_answer(with_location: bool = False) -> str:
+    """Approved facts only, plus how the visitor can check us."""
+    opening = (
+        "Abacus Digital is based in Kolkata, India, and works with small and "
+        "mid-sized businesses across the US and Europe.\n\n" if with_location else ""
+    )
+    return opening + (
+        "Here's what you can weigh up:\n\n"
+        "- We were founded in 2001 as an engineering consultancy\n"
+        "- We work alongside your team on shared goals: we build with you, not for you\n"
+        "- You can review our published work before committing\n\n"
+        "Trust should be earned, so ask us about the specific risk on your mind. "
+        "What matters most to you: quality, data security or delivery?"
+    )
+
+
 def compound_identity_location_answer(message: str) -> Optional[str]:
     """One answer when a message asks exactly who we are AND where we are.
 
@@ -372,20 +395,26 @@ def compound_identity_location_answer(message: str) -> Optional[str]:
     clauses = [
         normalize_company_text(part)
         for part in re.split(
-            r"[?.!,;]+|\b(?:and|also)\b(?=\s+(?:who|what|where|which)\b)",
+            r"[?.!,;]+|\b(?:and|also)\b(?=\s+(?:who|what|where|which|why)\b)",
             message or "",
             flags=re.IGNORECASE,
         )
     ]
     clauses = [c for c in clauses if c]
-    asks_identity = asks_location = False
+    asks_identity = asks_location = asks_trust = False
     for clause in clauses:
-        if is_location_question(clause):
+        if clause in ("hi", "hello", "hey"):
+            continue
+        if _TRUST_CLAUSE_RE.search(clause):
+            asks_trust = True
+        elif is_location_question(clause) or _BASED_CLAUSE_RE.search(clause):
             asks_location = True
         elif clause in _COMPANY_IDENTITY_PHRASES:
             asks_identity = True
         else:
             return None
+    if asks_trust:
+        return trust_answer(with_location=asks_location)
     if not (asks_identity and asks_location):
         return None
     return "I'm Abby, Abacus Digital's AI assistant. " + company_identity_answer()
@@ -617,7 +646,7 @@ def policy_answer(message: str) -> Optional[str]:
         )
     if re.search(
         r"\bpoint of contact\b|\baccount manager\b|"
-        r"\bhow would working with (?:you|abacus(?: digital)?)(?: work| look)\b|"
+        r"\bhow would working with (?:you|abacus(?: digital)?)(?: actually)?(?: work| look)\b|"
         r"\bwhat would working with (?:you|abacus(?: digital)?)(?: involve| look like)\b",
         text,
     ):

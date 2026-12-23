@@ -83,6 +83,7 @@ from typing import List, Dict, Any, Optional
 from urllib.parse import urlparse
 
 from .config import SYSTEM_PROMPT_BASE, CLIENT_SUPPORT_SYSTEM_PROMPT, LINK
+from .company_profile import is_company_information_question
 from .company_profile import MANUFACTURING_KNOWLEDGE, mentions_manufacturing
 from .company_profile import (
     COMPANY_CLIENT_MARKETS,
@@ -1685,6 +1686,12 @@ class RAGEngine:
             )
 
         context = "\n\n---\n\n".join(context_parts)
+        # A blog matched by keyword is not a source for a fact about the company.
+        if is_company_information_question(query):
+            relevant = [
+                r for r in relevant
+                if "/blog/" not in ((r["metadata"] or {}).get("source_url") or "")
+            ]
         source_link = self._pick_source_link(relevant)
 
         # Built by concatenation, never .format() or an f-string: retrieved

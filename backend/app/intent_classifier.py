@@ -5,6 +5,7 @@ Classifies user messages into action categories.
 
 import json
 import logging
+import re
 from typing import Dict, Any
 
 from .llm_router import llm_router
@@ -18,17 +19,19 @@ FAREWELL_KEYWORDS = {"bye", "goodbye", "see you", "thanks bye", "that's all", "e
 # Multi-word phrases only: bare "call"/"book" appear constantly in ordinary sentences
 BOOKING_KEYWORDS = {
     "book a call", "book a meeting", "book a time", "schedule a call",
-    "schedule a meeting", "set up a call", "discovery call", "consultation",
+    "schedule a meeting", "set up a call", "discovery call",
+    "book a consultation", "schedule a consultation", "request a consultation",
     "book an appointment", "talk to sales", "get on a call",
 }
-DELETION_KEYWORDS = {"delete my data", "remove my data", "forget me", "gdpr", "erase my data", "data deletion", "delete this chat"}
+DELETION_KEYWORDS = {"delete my data", "remove my data", "forget me", "erase my data", "data deletion", "delete this chat", "gdpr request", "gdpr erasure"}
 
 # Only multi-word phrases that unambiguously request a person RIGHT NOW. Bare
 # "human" does NOT count — it appears in system requirements like "a human
 # should take over", which describes an escalation rule, not a handoff request.
 HANDOFF_KEYWORDS = {
     "speak to a human", "talk to a human", "speak to someone", "talk to someone",
-    "real person", "speak to a person", "human agent", "customer service",
+    "real person", "speak to a person", "human agent",
+    "talk to customer service", "speak to customer service",
     "want a person", "need a person", "want to talk to",
     "speak to a representative", "talk to a representative",
     "speak to support", "talk to support", "human support",
@@ -124,7 +127,9 @@ class IntentClassifier:
             return {"intent": Intent.GREETING, "confidence": 0.95, "details": ""}
 
         # Farewells — likewise, short messages only
-        if word_count <= 6 and any(kw in message_lower for kw in FAREWELL_KEYWORDS):
+        if word_count <= 6 and any(
+            re.search(r"\b" + re.escape(kw) + r"\b", message_lower) for kw in FAREWELL_KEYWORDS
+        ):
             return {"intent": Intent.FAREWELL, "confidence": 0.9, "details": ""}
 
         return None

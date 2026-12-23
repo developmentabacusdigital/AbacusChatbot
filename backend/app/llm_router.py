@@ -47,6 +47,12 @@ def extract_json(text: str) -> Optional[Any]:
     return None
 
 
+def _complete_sentences(text: str) -> str:
+    """The text up to its last finished sentence, or "" if there is none."""
+    ends = list(re.finditer(r"[.!?][\"')\]*]*(?=\s|$)", text))
+    return text[: ends[-1].end()].rstrip() if ends else ""
+
+
 class LLMRouter:
     """Routes LLM requests to OpenRouter with model selection per task type."""
 
@@ -59,6 +65,8 @@ class LLMRouter:
         # Rolling spend counter, surfaced on /health for cost monitoring (PRD 8)
         self.total_cost: float = 0.0
         self.call_count: int = 0
+        self.test_mode = bool(settings.openrouter_test_mode)
+        self.test_model = (settings.openrouter_test_model or "").strip()
 
     async def initialize(self):
         """Create the HTTP client."""
@@ -101,12 +109,21 @@ class LLMRouter:
         Returns: {"content", "model_used", "cost", "usage", "ok"}
         """
         routing = MODEL_ROUTING.get(task_type, MODEL_ROUTING["general"])
+        if self.test_mode:
+            if not self.test_model.endswith(":free"):
+                logger.error("QA mode requires OPENROUTER_TEST_MODEL ending in :free; refusing paid-model call")
+                return self._error_result()
+            model = self.test_model
+            max_tokens = min(max_tokens, max(32, int(settings.openrouter_test_max_tokens)))
+            models = (model,)
+        else:
+            models = (routing["primary"], routing["fallback"])
 
         if not self.configured:
             logger.error("OPENROUTER_API_KEY is not set; cannot call any model")
             return self._error_result()
 
-        for model in (routing["primary"], routing["fallback"]):
+        for model in models:
             result = await self._call_model(
                 model=model,
                 messages=messages,
@@ -135,11 +152,19 @@ class LLMRouter:
         """
         routing = MODEL_ROUTING.get(task_type, MODEL_ROUTING["general"])
         total_cost = 0.0
+        if self.test_mode:
+            if not self.test_model.endswith(":free"):
+                logger.error("QA mode requires OPENROUTER_TEST_MODEL ending in :free; refusing paid-model call")
+                return {"data": None, "model_used": "error", "cost": 0.0, "raw": ""}
+            models = (self.test_model,)
+            max_tokens = min(max_tokens, max(32, int(settings.openrouter_test_max_tokens)))
+        else:
+            models = (routing["primary"], routing["fallback"])
 
         if not self.configured:
             return {"data": None, "model_used": "error", "cost": 0.0, "raw": ""}
 
-        for model in (routing["primary"], routing["fallback"]):
+        for model in models:
             result = await self._call_model(
                 model=model,
                 messages=messages,
@@ -194,7 +219,8 @@ class LLMRouter:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-        for attempt in range(self.MAX_RETRIES):
+        attempts = 1 if self.test_mode else self.MAX_RETRIES
+        for attempt in range(attempts):
             try:
                 response = await self._client.post(self.OPENROUTER_API_URL, json=payload)
 
@@ -224,6 +250,11 @@ class LLMRouter:
 
                 self.total_cost += cost
                 self.call_count += 1
+
+                # Cut off by the token limit: never show half a sentence. With
+                # no complete sentence left, the next model gets a try.
+                if choices[0].get("finish_reason") == "length" and not json_mode:
+                    content = _complete_sentences(content)
 
                 return {
                     "content": content,

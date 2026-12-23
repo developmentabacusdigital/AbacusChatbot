@@ -78,6 +78,10 @@ class Settings(BaseSettings):
     """Application settings loaded from environment variables and backend/.env."""
 
     openrouter_api_key: str = ""
+    # Isolated QA mode: only a caller-supplied OpenRouter free model is allowed.
+    openrouter_test_mode: bool = False
+    openrouter_test_model: str = ""
+    openrouter_test_max_tokens: int = 180
     calendly_url: str = "https://calendly.com/development-abacusdigital"
     cors_origins: str = (
         "https://www.abacusdigital.net,"

@@ -79,7 +79,7 @@ class FakeEmbeddingClient:
         ]
 
 
-@pytest_asyncio.fixture(scope="session")
+@pytest_asyncio.fixture
 async def _test_postgres():
     test_database_url = settings.test_database_url
 
