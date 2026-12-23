@@ -205,6 +205,8 @@ from .crm_sync import crm_sync
 from .database import db
 from .notification_service import notification_service
 
+from .turn_router import _PROCESS_RE, classify_turn
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -2319,6 +2321,30 @@ class ChatOrchestrator:
         text = ChatOrchestrator._normalize_knowledge_text(message)
         if not text:
             return False
+        kind = classify_turn(message)
+        if kind in ("advisory", "casual") and not is_company_information_question(message):
+            return False
+        if kind == "company" and _PROCESS_RE.search(text):
+            return True
+        # Informational questions about delivery, support, and engagement
+        # process should use RAG, not intake/advisory templates.
+        process_markers = (
+            "what happens after a project is completed",
+            "after a project is completed",
+            "ongoing support",
+            "post project support",
+            "post-project support",
+            "if something stops working",
+            "if things don't go according to plan",
+            "if things do not go according to plan",
+            "projects are delivered on time",
+            "delivered on time",
+            "dedicated point of contact",
+            "how would working with a company like yours actually work",
+            "how would working with a company like yours work",
+        )
+        if any(marker in text for marker in process_markers):
+            return True
         if (
             is_company_location_question(message)
             or is_service_list_question(message)
@@ -2610,6 +2636,14 @@ class ChatOrchestrator:
         )
         state.messages.append({"role": "assistant", "content": reply})
         state.message_count += 1
+        # Fixed company-fact replies return early, so file the session here.
+        # Other fixed replies (booking, email, name, pricing) are left as before.
+        if model_used in {
+            "static_company_knowledge", "service_lineup", "identity_answer",
+            "location_answer", "founding_answer", "team_size_answer",
+            "positioning_answer",
+        }:
+            await self._update_category(state, informational=True)
         await self._cache_redis(state)
         return ChatResponse(
             session_id=request.session_id,
@@ -2654,8 +2688,13 @@ class ChatOrchestrator:
             or is_work_proof_question(message)
         ):
             return False
-        # Company questions stay grounded in RAG unless they are about the
-        # visitor ("can Abacus help me with this?").
+        # Direct factual/capability questions about Abacus belong to the
+        # grounded company-knowledge/RAG path. Do this before the broad
+        # question-mark rule above can route them through advisory generation.
+        # Visitor-specific help and choice/trust questions remain advisory.
+        if self._looks_like_company_knowledge_question(message):
+            if not re.search(r"\b(?:my|our|me|this)\b", message, re.IGNORECASE):
+                return False
         # Choice and trust questions need a reply to this visitor, not a blurb.
         if re.search(r"\b(?:choose|trust)\b", message, re.IGNORECASE):
             return True
@@ -2875,30 +2914,26 @@ class ChatOrchestrator:
                 intent="general", model_used="name_recall",
             )
 
-        terms = policy_answer(request.message)
+        terms = policy_answer(request.message) if re.search(
+            r"\b(?:nda|non.disclosure|confidential\w*|hourly|fixed.price)\b|how do you (?:\w+ )?charge",
+            request.message, re.IGNORECASE,
+        ) else None
         if terms and not (state.booking_email_pending or state.email_capture_pending):
             return await self._reply_deterministic(
                 request, state, reply=terms, intent="general",
                 model_used="positioning_answer", linkify=True,
             )
 
-        # Keep a stated sales goal in play: then advise instead of re-asking.
-        sales_known = any(
-            m.get("role") == "user" and re.search(r"\bsales\b|\bcustomers\b|\bleads\b", m.get("content") or "", re.IGNORECASE)
-            for m in state.messages
+        # Route factual company/process questions to grounded knowledge first.
+        # Advisory must not intercept them just because the visitor already
+        # has an active discovery/intake conversation.
+        advisory_candidate = (
+            not company_question_message
+            and not self._message_is_small_talk(request.message)
+            and not self._is_casual_offtopic_question(request.message)
+            and self._is_advisory_turn(request.message, state)
         )
-        industry = manufacturing_answer(request.message)
-        if industry and not sales_known and not (
-            state.booking_email_pending or state.email_capture_pending
-        ):
-            return await self._reply_deterministic(
-                request, state, reply=industry, intent="general",
-                model_used="positioning_answer", linkify=True,
-            )
-
-        # Ongoing business conversation: advise with the full history, before
-        # keyword routing can treat a follow-up as an unrelated message.
-        if self._is_advisory_turn(request.message, state):
+        if advisory_candidate:
             advised = await self._advisory_turn(request, state)
             if advised is not None:
                 return advised
@@ -3229,6 +3264,11 @@ class ChatOrchestrator:
                 if turn_owner == self.TURN_PROGRESSIVE:
                     intent = Intent.PROJECT_INTAKE
                     state.current_intent = intent
+
+                if company_question_message and intent in (
+                    Intent.GENERAL, Intent.QUALIFICATION, Intent.PROJECT_INTAKE,
+                ):
+                    intent = Intent.QUESTION
 
                 response_data = await self._route_intent(intent, routed_message, state)
             else:
@@ -3669,7 +3709,7 @@ class ChatOrchestrator:
             "cost": 0.0,
         }
 
-    async def _update_category(self, state):
+    async def _update_category(self, state, informational=False):
         if (
             state.qualification_score > 0
             or state.in_intake
@@ -3677,7 +3717,9 @@ class ChatOrchestrator:
             or state.booking_offered
         ):
             category = "lead"
-        elif state.current_intent in (Intent.QUESTION, Intent.GENERAL) and state.message_count >= 2:
+        elif (
+            informational or state.current_intent in (Intent.QUESTION, Intent.GENERAL)
+        ) and state.message_count >= 2:
             category = "query"
         else:
             category = "other"
