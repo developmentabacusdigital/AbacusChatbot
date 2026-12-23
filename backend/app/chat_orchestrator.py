@@ -131,6 +131,7 @@ PROMPT-STRING CONTRACT:
 """
 
 import logging
+import time
 import os as _os
 import re
 from typing import Dict, Any, Optional, List, Tuple
@@ -212,15 +213,43 @@ logger = logging.getLogger(__name__)
 
 try:
     from redis.asyncio import Redis as _AsyncRedis
-    _REDIS_URL = _os.environ.get("REDIS_URL") or _os.environ.get("KV_URL")
+    _REDIS_URL = (
+    _os.environ.get("ABACUSCHATBOT_REDIS_URL")
+    or _os.environ.get("ABACUSCHATBOT_KV_URL")
+    or _os.environ.get("REDIS_URL")
+    or _os.environ.get("KV_URL")
+)
     _redis_client = (
-        _AsyncRedis.from_url(_REDIS_URL, decode_responses=True)
+        _AsyncRedis.from_url(
+            _REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=2.0,
+            socket_timeout=2.0,
+            health_check_interval=30,
+            max_connections=5,
+            retry_on_timeout=False,
+        )
         if _REDIS_URL else None
     )
 except Exception:
     _redis_client = None
 
 MAX_CACHED_SESSIONS = 500
+# Redis is an optional cache, not the source of truth. After a connection
+# failure, bypass it briefly to avoid hammering a busy/unreachable Upstash.
+_REDIS_FAILURE_COOLDOWN_SECONDS = 30
+_redis_disabled_until = 0.0
+
+def _redis_available() -> bool:
+    return _redis_client is not None and time.monotonic() >= _redis_disabled_until
+
+def _redis_failed(operation: str, session_id: str):
+    global _redis_disabled_until
+    _redis_disabled_until = time.monotonic() + _REDIS_FAILURE_COOLDOWN_SECONDS
+    logger.warning(
+        "Redis %s failed for session %s; bypassing Redis for %ss and using DB/local cache",
+        operation, session_id, _REDIS_FAILURE_COOLDOWN_SECONDS,
+    )
 TITLE_MIN_MESSAGE_COUNT = 2
 LEAD_NOTIFY_SUMMARY_FALLBACK_AFTER = 6
 _SESSION_REDIS_TTL_SECONDS = 3600
@@ -1736,7 +1765,7 @@ class ChatOrchestrator:
         if state:
             return state
 
-        if _redis_client is not None:
+        if _redis_available():
             try:
                 raw = await _redis_client.get(f"session:{session_id}")
                 if raw:
@@ -1744,10 +1773,7 @@ class ChatOrchestrator:
                     self._cache(state)
                     return state
             except Exception:
-                logger.exception(
-                    "Redis read failed for session %s; falling through to DB",
-                    session_id,
-                )
+                _redis_failed("read", session_id)
 
         state = ConversationState(session_id=session_id)
         session = await db.get_session(session_id)
@@ -2527,7 +2553,7 @@ class ChatOrchestrator:
         self._sessions[state.session_id] = state
 
     async def _cache_redis(self, state: ConversationState):
-        if _redis_client is None:
+        if not _redis_available():
             return
         try:
             await _redis_client.set(
@@ -2536,9 +2562,7 @@ class ChatOrchestrator:
                 ex=_SESSION_REDIS_TTL_SECONDS,
             )
         except Exception:
-            logger.exception(
-                "Redis write failed for session %s", state.session_id
-            )
+            _redis_failed("write", state.session_id)
 
     # ------------------------------------------------------------------
     # Deterministic replies (fixed templates, no LLM)
